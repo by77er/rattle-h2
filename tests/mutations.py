@@ -105,6 +105,13 @@ MUTATIONS = [
     ("a request may wait on a connection that is over", STATE, "        self.core.close(code);\n", ""),
     ("one request isn't told of the end", BOXES, "        if one.reset.is_none() {\n            one.reset = Some(code);\n        }\n", ""),
     ("more input is taken than there is", SERVER, "            self.used += used;", "            self.used += used + 1;"),
+    # What one end sends is what the other gets
+    ("a body's bytes come out as others", "core/src/connection.rt", "bytes: data.to_vec(), ends }", "bytes: vec![0; data.len()], ends }"),
+    ("a body's end isn't told", "core/src/connection.rt", "bytes: data.to_vec(), ends }", "bytes: data.to_vec(), ends: false }"),
+    ("a response is given without its fields", "core/src/connection.rt", "Ok(Event::Response { stream, fields, ends })", "Ok(Event::Response { stream, fields: Vec::new(), ends })"),
+    ("trailers are given to another stream", "core/src/connection.rt", "Ok(Event::Trailers { stream, fields })", "Ok(Event::Trailers { stream: stream + 2, fields })"),
+    ("a part of a block is lost", "core/src/connection.rt", "        if !is_whole {\n            self.pending = Some(pending);", "        if !is_whole {\n            pending.block = part.to_vec();\n            self.pending = Some(pending);"),
+    ("a frame is taken by its payload's length", "core/src/connection.rt", "        (whole, self.take_or_end(", "        (whole - HEAD_LENGTH, self.take_or_end("),
 ]
 
 CRATES = {"core": "h2_core", "server": "rattle_h2"}

@@ -1,0 +1,89 @@
+-- What one end sends is what the other gets: fields and bodies come out as they went in, in the same order, and nothing
+-- else does. Both ends are ours, and the bytes between them come in pieces of any size, and may stop at any place.
+from Rattle.h2_core.specs.Arrivals use KeepsInput, Takes, begun
+from Rattle.h2_core.specs.Blocks use AreShort, block_of
+from Rattle.h2_core.specs.Connections use Split, ends_flag
+from Rattle.h2_core.specs.Frames use FitsHead, head_bytes, head_of
+from Rattle.h2_core.specs.Tables use all_sizes
+from Rattle.h2_core.types use
+    Bytes, Interim, Request, Response, Trailers, connection-Connection as Connection, connection-Event as Event,
+    hpack-table-Field as Field
+from RattleGenerated.Prelude use None, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from native.List use drop, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ---- What is sent
+
+pub data Item : Type 0 where
+  -- The fields of a request or a response, or trailers.
+  fields_item : (id : ℕ) → List Field → (ends : Bool) → Item
+  body_item : (id : ℕ) → List ℕ → (ends : Bool) → Item
+  -- Any frame but those for fields and bodies: settings, windows, resets, pings and so on.
+  other_item : (kind flags id : ℕ) → (payload : List ℕ) → Item
+
+abbrev pub IsStream : ℕ → Type 0
+IsStream id = (0 < id) × (id < 2147483648)
+
+abbrev pub framed : (kind flags id : ℕ) → List ℕ → List ℕ
+framed kind flags id payload = head_bytes (head_of kind flags id payload) ++ payload
+
+-- The bytes of an item. The names and values of all fields may have 65,536 bytes, which is what the other end allows.
+abbrev pub WrittenAs : Item → List ℕ → Type 0
+WrittenAs (fields_item id fields ends) bytes =
+    IsStream id × AreShort fields × (all_sizes fields ≤ 65536) × Split id 1 (ends_flag ends) (block_of fields) bytes
+WrittenAs (body_item id part ends) bytes =
+    IsStream id × (length part ≤ 16384) × (bytes ≡ framed 0 (ends_flag ends) id part)
+WrittenAs (other_item kind flags id payload) bytes =
+    (kind ≡ 0 → ⊥) × (kind ≡ 1 → ⊥) × (kind ≡ 9 → ⊥) × FitsHead (head_of kind flags id payload) × (length payload ≤ 16384)
+    × (bytes ≡ framed kind flags id payload)
+
+unfoldable pub Written : List Item → List ℕ → Type 0
+Written [] bytes = bytes ≡ []
+Written (item ∷ later) bytes =
+    (first rest : List ℕ) × (bytes ≡ first ++ rest) × WrittenAs item first × Written later rest
+
+-- ---- What the other end does with these bytes
+
+-- Steps that each took something from what had come so far. The program may do anything in between.
+unfoldable pub Run : List Event → (bytes : List ℕ) → (old new : Connection) → Type 0
+Run [] bytes old new = new ≡ old
+Run (event ∷ later) bytes old new =
+    (come rest : List ℕ) × (used : ℕ) × (next again : Connection) × (bytes ≡ come ++ rest) × (0 < used)
+    × Takes come used event old next × KeepsInput next again × Run later (drop used bytes) again new
+
+abbrev pub is_message : Event → Bool
+is_message (Request _ _ _) = true
+is_message (Response _ _ _) = true
+is_message (Interim _ _) = true
+is_message (Trailers _ _) = true
+is_message (Bytes _ _ _) = true
+is_message _ = false
+
+unfoldable pub messages : List Event → List Event
+messages [] = []
+messages (event ∷ later) = cond (is_message event) [ event ] [] ++ messages later
+
+abbrev pub Matches : Item → Event → Type 0
+Matches (fields_item id fields ends) event =
+    (event ≡ Request id fields ends) ⊎ (event ≡ Response id fields ends) ⊎ (event ≡ Interim id fields) × (ends ≡ false)
+    ⊎ (event ≡ Trailers id fields) × (ends ≡ true)
+Matches (body_item id part ends) event = event ≡ Bytes id part ends
+Matches _ _ = ⊥
+
+-- Each of these events is one of the items, in the same order. Some items may be missing: those that came after an
+-- error, or on a stream that has ended.
+unfoldable pub Within : List Item → List Event → Type 0
+Within _ [] = ⊤
+Within [] (_ ∷ _) = ⊥
+Within (item ∷ items) (event ∷ events) = Matches item event × Within items events ⊎ Within items (event ∷ events)
+
+-- ---- The claim
+
+-- An end that has read whole items so far, as a new client has, and a server once the preface has come.
+abbrev pub IsReady : Connection → Type 0
+IsReady it = (it.greeted ≡ true) × (begun it.pending ≡ None)
+
+abbrev pub GivesWhatWasSent : Type 0
+GivesWhatWasSent = (items : List Item) (bytes : List ℕ) (events : List Event) (old new : Connection)
+    → Written items bytes → IsReady old → Run events bytes old new → Within items (messages events)

@@ -11,6 +11,8 @@ The crate `h2_core` has the rules of the protocol. It does no input or output: b
 | Taking any input ends, never panics and reads nothing out of bounds. | Proved | all of `core` (`#![total] #![never_panics]`), and everything done under the lock in `server` | |
 | A frame is read as the RFC's tables say, or gets the error they ask for. | Proved | `read_frame` in `Frames.antt` | That `Frames.antt` says what the RFC says |
 | Each kind of frame with content that the server sends is read as what was meant. | Proved | `HeadsComeBack`, `FramesComeBack`, `WordsComeBack` | |
+| Each event has what its frame says: a body's bytes, and the fields that the whole header block stands for. | Proved | `Takes` in `Arrivals.antt`, the contract of `step` | |
+| Between two ends that are both this library's, fields and bodies come out as they went in and in the same order, however the bytes between them are split and wherever they stop. Nothing else comes out. What follows an error may be missing. | Proved, for bytes that are whole items one after the other | `GivesWhatWasSent` in `BothEnds.antt` | That each call that sends adds such an item: `Split`, `SentData` |
 | Huffman coding is the code of RFC 7541's Appendix B, both ways. A wrong ending is refused. | Proved | `DecodesTheCode` | The table is made from the RFC's text by `tools/tables.py` |
 | Numbers, strings and whole header blocks come back as they were. | Proved | `NumbersComeBack`, `StringsComeBack`, `BlocksComeBack` | |
 | The examples C.3 to C.6 of RFC 7541 are read as printed there. | Proved, by computing them | `Examples.antt` | |
@@ -77,7 +79,7 @@ how often to try again is up to the program.
 - Rattle, its checker and its standard library, with what they rest on.
 - No axioms, no `unsafe`, and no clause that is skipped or only checked when it runs.
 - The specifications in `core/specs` and `server/specs` say what the RFCs say. They are there to be read. `tests/mutations.py`
-  breaks the code in 74 ways, and a proof refuses each.
+  breaks the code in 80 ways, and a proof refuses each.
 
 ## Not here
 

@@ -1,6 +1,7 @@
 pub mod BitLaws
 pub mod BlockLaws
 pub mod Blocks
+pub mod BothEnds
 pub mod Codes
 pub mod ConnectionLaws
 pub mod Connections

@@ -12,7 +12,7 @@ from RattleGenerated.Prelude use None, Ok, Option, Some, ℕ, ◌*◌, ◌+◌, 
 from Rattle.h2_core.specs.Frames use head_bytes, word
 from Prim.Native.Nat use suc, zero
 from native.Bool use eqb
-from native.List use drop, get_or, length
+from native.List use drop, get_or, length, take
 from std.Bool use cond
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use refl, subst, sym
@@ -150,3 +150,13 @@ no_more_settings name was zero (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) few = refl
 no_more_settings name was zero (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) few = absurd (grind only few)
 no_more_settings name was (suc at_) [] few = refl
 no_more_settings name was (suc at_) (_ ∷ later) few = grind only (no_more_settings name was at_ later (grind only few))
+
+-- ---- The payload of a frame
+
+skipped : (count : ℕ) (some : ℕ) (list : List ℕ) → drop some (take (some + count) list) ≡ take count (drop some list)
+skipped count zero list = grind
+skipped count (suc some) [] = grind
+skipped count (suc some) (one ∷ list) = grind (skipped count some list)
+
+pub behind : (count : ℕ) (input : List ℕ) → drop 9 (take (9 + count) input) ≡ take count (drop 9 input)
+behind count input = skipped count 9 input

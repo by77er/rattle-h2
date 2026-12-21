@@ -4,7 +4,8 @@ from Rattle.h2_core.crate.needs {𝓁} use
     connection-impl-Connection-with-invariant_of-result-goal,
     connection-impl-Connection-close-invariant_of-self-goal,
     connection-impl-Connection-over-invariant_of-self-goal,
-    connection-impl-Connection-step-returns-goal,
+    connection-impl-Connection-step-returns-clause-input-goal, connection-impl-Connection-take_or_end-returns-goal, connection-impl-Connection-take_or_end-returns-clause-input-goal,
+    connection-impl-Connection-take-returns-clause-input-goal,
     connection-impl-Connection-abort-returns-goal,
     connection-impl-Connection-take_settings-loop-entries-preserved-goal,
     connection-impl-Connection-take_settings-returns-clause-settings-goal,
@@ -38,13 +39,14 @@ from Rattle.h2_core.crate.needs {𝓁} use
     hpack-block-are_short-loop-field-preserved-goal,
     hpack-block-are_short-returns-goal
 from Rattle.h2_core.crate.proofs.ConnectionLaws use
+    behind,
     after_error, gone_on, is_there, next_setting, no_more_settings, not_idle_received, not_idle_sent, one_more, opens_on, opens_sent, receives_on, sends_on
 from Rattle.h2_core.crate.proofs.Rules use lists
 from Rattle.h2_core.specs.Blocks use AreShort
 from Rattle.h2_core.specs.Connections use Split, whole
-from Rattle.h2_core.specs.Frames use head_bytes
+from Rattle.h2_core.specs.Frames use head_bytes, read_head
 from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between
-from native.List use get_elem?-eq-get_or
+from native.List use drop, get_elem?-eq-get_or, take
 from std.List use take-append-drop, ◌++◌
 from std.Path use subst
 from RattleGenerated.Prelude use None, inr, ◌≡◌
@@ -60,9 +62,28 @@ unfolding AllFit
 connection-impl-Connection-over-invariant_of-self known =
     grind (lists)
 
-pub connection-impl-Connection-step-returns : connection-impl-Connection-step-returns-goal
-connection-impl-Connection-step-returns known =
+pub connection-impl-Connection-take_or_end-returns : connection-impl-Connection-take_or_end-returns-goal
+connection-impl-Connection-take_or_end-returns known =
     grind (lists, after_error 34 30, after_error 34 17)
+
+pub connection-impl-Connection-take_or_end-returns-clause-input : connection-impl-Connection-take_or_end-returns-clause-input-goal
+connection-impl-Connection-take_or_end-returns-clause-input known = grind (lists)
+
+pub connection-impl-Connection-take-returns-clause-input : connection-impl-Connection-take-returns-clause-input-goal
+connection-impl-Connection-take-returns-clause-input known = grind (lists)
+
+pub connection-impl-Connection-step-returns-clause-input : connection-impl-Connection-step-returns-clause-input-goal
+connection-impl-Connection-step-returns-clause-input known some greeted =
+    let input = known.args.input.now in
+    let head = known.read-head.ensures.value in
+    let long = known.len-2.ensures.value in
+    let same : known.index.result.now ≡ take (read_head input).length (drop 9 input) =
+        grind only (known.index.ensures.value, known.whole.is, head, known.if-len-whole.is, long,
+          behind (read_head input).length input) in
+    let (tells, stays) = known.take_or_end.ensures.input in
+    ( known.in-None.is, grind only (known.if-len-lt9.is, known.len.ensures.value), grind only (stays, greeted)
+    , inr ( grind only (known.whole.is, head), grind only (known.if-len-whole.is, long)
+          , grind only (tells, same, head) ) )
 
 pub connection-impl-Connection-abort-returns : connection-impl-Connection-abort-returns-goal
 connection-impl-Connection-abort-returns known =

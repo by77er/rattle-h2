@@ -131,7 +131,7 @@ impl Stream {
 
     /// A response that comes before the real one. It can't be the last (8.1).
     pub fn take_interim(&mut self, ends: bool) -> Result<(), Fault>
-        ensures { TookFrame (Fields false) result self.old self.new }
+        ensures { TookFrame (Fields false) result self.old self.new × (result ≡ Ok tt → ends ≡ false) }
         ensures part { (self.new.part ≡ self.old.part) × (self.new.missing ≡ self.old.missing) }
     {
         self.phase = phase::receive(self.phase, Act::Fields(false), self.id)?;

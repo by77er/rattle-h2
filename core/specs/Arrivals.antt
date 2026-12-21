@@ -1,0 +1,154 @@
+-- What a step takes from its input: which frame, and that an event has just what the frame says.
+from Rattle.h2_core.specs.Blocks use Outcome, block
+from Rattle.h2_core.specs.Frames use read_frame, read_head
+from Rattle.h2_core.types use
+    Bytes, Continuation, Data, Gone, GoAway, Headers, Interim, Leaving, Nothing, Over, Request, Response, Room, Settings, Start,
+    Trailers, Wait, WindowUpdate, OfConnection, OfStream,
+    connection-Connection as Connection, connection-Event as Event, connection-Pending as Pending, fault-Fault as Fault,
+    frame-Frame as Frame, frame-Head as Head, hpack-table-Field as Field
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from RattleOwnership.References use RefValue
+from native.List use drop, length, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌
+
+-- A header block, or the part of it that has come: its stream, whether it ends the message, and its bytes.
+abbrev pub Block : Type 0
+Block = ℕ × Bool × List ℕ
+
+abbrev pub begun : Option Pending → Option Block
+begun (Some it) = Some (it.stream, it.ends, it.block)
+begun None = None
+
+abbrev pub joined : Option Block → List ℕ → Option Block
+joined (Some (id, ends, first)) later = Some (id, ends, first ++ later)
+joined None _ = None
+
+-- The block that this frame completes,
+abbrev pub completed : Option Block → Frame → Option Block
+completed _ (Headers id ends true part) = Some (id, ends, part.now)
+completed before (Continuation _ true part) = joined before part.now
+completed _ _ = None
+
+-- and the one that still isn't whole after it.
+abbrev pub unfinished : Option Block → Frame → Option Block
+unfinished _ (Headers id ends false part) = Some (id, ends, part.now)
+unfinished before (Continuation _ false part) = joined before part.now
+unfinished _ _ = None
+
+-- The fields of a block, for a connection with this table.
+abbrev pub fields_of : Outcome → Option (List Field)
+fields_of (Ok (fields, _, _)) = Some fields
+fields_of (Err _) = None
+
+abbrev pub decoded : Connection → List ℕ → Option (List Field)
+decoded it bytes = fields_of (block (length bytes) [] it.table.fields it.table.limit 65536 bytes)
+
+abbrev pub IsBlock : Connection → Option Block → (id : ℕ) → List Field → (ends : Bool) → Type 0
+IsBlock it (Some (stream, last, bytes)) id fields ends = (id ≡ stream) × (ends ≡ last) × (decoded it bytes ≡ Some fields)
+IsBlock it None id fields ends = ⊥
+
+-- What an event may say after this frame.
+abbrev pub Tells : Connection → Frame → Event → Type 0
+Tells old frame (Bytes id bytes ends) = frame ≡ Data id ends (record { now = bytes })
+Tells old frame (Request id fields ends) = IsBlock old (completed (begun old.pending) frame) id fields ends
+Tells old frame (Response id fields ends) = IsBlock old (completed (begun old.pending) frame) id fields ends
+Tells old frame (Interim id fields) = IsBlock old (completed (begun old.pending) frame) id fields false
+Tells old frame (Trailers id fields) = IsBlock old (completed (begun old.pending) frame) id fields true
+Tells old frame (Room id by) = frame ≡ WindowUpdate id by
+Tells old frame (Leaving last code) = frame ≡ GoAway last code
+Tells old frame (Start _ _) = (entries : RefValue (List ℕ)) × (frame ≡ Settings entries)
+Tells old frame Wait = ⊥
+Tells old frame _ = ⊤
+
+abbrev pub is_over : Event → Bool
+is_over (Over _) = true
+is_over _ = false
+
+-- Whether an event only says that a stream or the connection ended, or nothing.
+abbrev pub is_news : Event → Bool
+is_news Wait = false
+is_news Nothing = false
+is_news (Gone _ _) = false
+is_news (Over _) = false
+is_news _ = true
+
+-- What a step keeps of the input, but for the table.
+abbrev pub SameInput : (old new : Connection) → Type 0
+SameInput old new = (new.pending ≡ old.pending) × (new.greeted ≡ old.greeted) × (new.failed ≡ old.failed)
+
+abbrev pub Failed : Connection → Type 0
+Failed it = it.failed ≡ None → ⊥
+
+-- What the program does in between steps changes nothing about the input. It may end the connection.
+abbrev pub KeepsInput : (old new : Connection) → Type 0
+KeepsInput old new = (new.pending ≡ old.pending) × (new.greeted ≡ old.greeted) × (Failed old → Failed new)
+
+abbrev pub SameInputOr : Event → (old new : Connection) → Type 0
+SameInputOr event old new = ((is_over event ≡ true) × Failed new) ⊎ ((is_over event ≡ false) × SameInput old new)
+
+-- What came of a frame that was understood.
+abbrev pub Follows : Frame → Event → (old new : Connection) → Type 0
+Follows frame event old new =
+    Tells old frame event × (new.greeted ≡ old.greeted)
+    × (((is_over event ≡ true) × Failed new)
+      ⊎ ((is_over event ≡ false) × (new.failed ≡ old.failed)
+        × (begun new.pending ≡ unfinished (begun old.pending) frame)))
+
+-- The same while an error may still have to be dealt with.
+abbrev pub FollowsOr : Frame → Result Event Fault → (old new : Connection) → Type 0
+FollowsOr frame (Ok event) old new = Follows frame event old new
+FollowsOr frame (Err (OfStream _ _)) old new =
+    (new.greeted ≡ old.greeted) × (new.failed ≡ old.failed) × (begun new.pending ≡ None) × (unfinished (begun old.pending) frame ≡ None)
+FollowsOr frame (Err (OfConnection _)) old new = new.greeted ≡ old.greeted
+
+-- ---- The parts of it
+
+-- It may give this event, or nothing new, or an error.
+abbrev pub May : Event → Result Event Fault → Type 0
+May one (Ok event) = (event ≡ one) ⊎ (event ≡ Nothing)
+May one (Err _) = ⊤
+
+-- Or one that has these fields.
+abbrev pub Has : (id : ℕ) → List Field → (ends : Bool) → Event → Type 0
+Has id fields ends event =
+    (event ≡ Request id fields ends) ⊎ (event ≡ Response id fields ends) ⊎ (event ≡ Interim id fields) × (ends ≡ false)
+    ⊎ (event ≡ Trailers id fields) × (ends ≡ true) ⊎ (event ≡ Nothing)
+
+abbrev pub HasOr : (id : ℕ) → List Field → (ends : Bool) → Result Event Fault → Type 0
+HasOr id fields ends (Ok event) = Has id fields ends event
+HasOr id fields ends (Err _) = ⊤
+
+-- A stream ended early.
+abbrev pub Cuts : Result Event Fault → (old new : Connection) → Type 0
+Cuts (Ok event) old new = SameInputOr event old new × (is_news event ≡ false) × (event ≡ Wait → ⊥)
+Cuts (Err _) old new = SameInput old new
+
+-- A part of a block has come behind those that had.
+abbrev pub Joins : (id : ℕ) → (ends : Bool) → (bytes : List ℕ) → (is_whole : Bool) → Result Event Fault → (old new : Connection) → Type 0
+Joins id ends bytes false (Ok event) old new = (event ≡ Nothing) × (begun new.pending ≡ Some (id, ends, bytes)) × (new.failed ≡ old.failed)
+Joins id ends bytes true (Ok event) old new =
+    (begun new.pending ≡ None) × (new.failed ≡ old.failed)
+    × ((event ≡ Nothing) ⊎ ((fields : List Field) × Has id fields ends event × (decoded old bytes ≡ Some fields)))
+Joins id ends bytes is_whole (Err (OfStream _ _)) old new = (begun new.pending ≡ None) × (is_whole ≡ true) × (new.failed ≡ old.failed)
+Joins id ends bytes is_whole (Err (OfConnection _)) old new = ⊤
+
+-- What comes of a frame, before an error is dealt with.
+abbrev pub FromFrame : Result Frame Fault → Result Event Fault → (old new : Connection) → Type 0
+FromFrame (Ok frame) result old new = FollowsOr frame result old new
+FromFrame (Err _) (Err _) old new = SameInput old new
+FromFrame (Err _) (Ok _) old new = ⊥
+
+abbrev pub Understands : Result Frame Fault → Event → (old new : Connection) → Type 0
+Understands (Ok frame) event old new = Follows frame event old new
+Understands (Err _) event old new =
+    (is_news event ≡ false)
+    × (((is_over event ≡ true) × Failed new) ⊎ ((is_over event ≡ false) × (new.pending ≡ old.pending)))
+
+-- One step that took something, once the preface is there: a whole frame, unless it was too long.
+abbrev pub Takes : (input : List ℕ) → (used : ℕ) → Event → (old new : Connection) → Type 0
+Takes input used event old new =
+    (old.failed ≡ None) × (9 ≤ length input) × (new.greeted ≡ true)
+    × (((16384 < (read_head input).length) × (is_over event ≡ true) × Failed new)
+      ⊎ ((used ≡ 9 + (read_head input).length) × (used ≤ length input)
+        × Understands (read_frame (read_head input) (take (read_head input).length (drop 9 input))) event old new))
