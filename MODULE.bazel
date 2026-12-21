@@ -11,9 +11,10 @@ local_path_override(
 )
 
 bazel_dep(name = "rattle_transport")
-local_path_override(
+git_override(
     module_name = "rattle_transport",
-    path = "../rattle-transport",
+    remote = "https://github.com/by77er/rattle-transport.git",
+    commit = "defe5589d9ad3d44cb751a6d877e367ecaa6b927",
 )
 
 # Only the examples and tests use this runtime. For a checkout of it, pass --override_module=rattle_async=PATH.
