@@ -3,6 +3,8 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
 rattle_binary(
     name = "hello",
     o3 = True,
+    # The libraries carry the proofs. This way a trial of the program takes seconds.
+    proved = False,
     visibility = ["//visibility:public"],
     deps = [
         "//server:rattle_h2",

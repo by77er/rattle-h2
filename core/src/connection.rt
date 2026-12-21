@@ -265,14 +265,11 @@ impl Connection {
             Frame::Priority { .. } => Ok(Event::Nothing),
             Frame::Reset { stream, code } => self.take_reset(stream, code),
             Frame::Settings { entries } => self.take_settings(entries),
-            Frame::SettingsAck | Frame::PingAck | Frame::Unknown => Ok(Event::Nothing),
+            // A client that says GOAWAY only refuses streams that this side would begin, which it never does (6.8).
+            Frame::SettingsAck | Frame::PingAck | Frame::GoAway | Frame::Unknown => Ok(Event::Nothing),
             Frame::Ping { data } => {
                 Head { length: 8, kind: 6, flags: 1, stream: 0 }.put(&mut self.out);
                 self.out.extend_from_slice(data);
-                Ok(Event::Nothing)
-            }
-            Frame::GoAway => {
-                self.leaving = true;
                 Ok(Event::Nothing)
             }
             Frame::WindowUpdate { stream, by } => self.take_window_update(stream, by),
