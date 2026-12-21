@@ -1,19 +1,23 @@
 //! A client's side of one connection.
 
+use crate::clock::Since;
 use crate::drive::{Drive, Error};
 use crate::lock::Lock;
 use crate::mailbox::{Begun, Head, State};
 use crate::request::{Body, BodyWriter, Half, Reset, Writer, find, with};
 use rattle_transport::Transport;
 use h2_core::hpack::table::Field;
+use std::boxed::Box;
 use std::future::{Future, poll_fn};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::vec::Vec;
 
 /// A client for a server that has just been connected to. Nothing moves until the connection runs, in a task of its own.
+#[partial]
+#[unconfined]
 pub fn connect<T: Transport + Drop>(transport: T) -> (Requests, Connection<T>) {
-    let drive = Drive::new(transport, State::client());
+    let drive = Drive::new(transport, State::client(), Box::new(Since::now()));
     let requests = Requests { door: Arc::new(Door { state: drive.state.clone() }) };
     (requests, Connection { drive })
 }

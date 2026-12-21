@@ -4,12 +4,14 @@
 //! - `/echo` sends back the body of the request while it comes, and then its trailers.
 //! - `/large` sends 16 MiB.
 //! - `/slow` answers after a second.
+//! - `/bad` answers with a field that HTTP/2 forbids, which the library refuses to send.
+//! - `/leave` lets the connection take no more requests.
 
 #![targets("x86_64-linux")]
 
 use rattle_async::net::TcpStream;
 use rattle_async::{Handle, Runtime};
-use rattle_h2::{Body, Field, Request, Reset, Response, Server, Transport};
+use rattle_h2::{Body, Control, Field, Request, Reset, Response, Server, Transport};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::println;
@@ -49,7 +51,7 @@ fn field(name: &[u8], value: &[u8]) -> Field {
 
 #[partial]
 #[unconfined]
-async fn answer(handle: Handle, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
+async fn answer(handle: Handle, control: Control, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
     let ok = [field(b":status", b"200"), field(b"content-type", b"text/plain")];
     match request.get(b":path") {
         Some(b"/") => response.send(&ok)?.end(b"Hello from Rattle!\n").await,
@@ -75,6 +77,11 @@ async fn answer(handle: Handle, request: Request, mut body: Body, response: Resp
             handle.sleep(Duration::from_secs(1)).await;
             response.send(&ok)?.end(b"At last.\n").await
         }
+        Some(b"/bad") => response.send(&[field(b":status", b"200"), field(b"Bad Name", b"1")])?.end(b"Never seen.").await,
+        Some(b"/leave") => {
+            control.leave();
+            response.send(&ok)?.end(b"Goodbye.\n").await
+        }
         _ => response.send_empty(&[field(b":status", b"404")]),
     }
 }
@@ -83,8 +90,9 @@ async fn answer(handle: Handle, request: Request, mut body: Body, response: Resp
 #[unconfined]
 async fn talk(handle: Handle, stream: TcpStream) {
     let mut server = Server::new(Socket(stream));
+    let control = server.control();
     while let Some(Ok((request, body, response))) = server.accept().await {
-        let _task = handle.spawn(answer(handle.clone(), request, body, response));
+        let _task = handle.spawn(answer(handle.clone(), control.clone(), request, body, response));
     }
 }
 

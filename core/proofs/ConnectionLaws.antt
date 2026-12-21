@@ -1,20 +1,22 @@
 -- Steps of a connection, from what they do to one stream.
 from Rattle.h2_core.crate.proofs.PhaseLaws use follows_received, follows_sent
+from Rattle.h2_core.crate.proofs.Rules use lists
 from Rattle.h2_core.crate.proofs.StreamLaws use fits_at, live_at, none_above
-from Rattle.h2_core.specs.Connections use Ending, Split, Took, ends_flag, part, setting
+from Rattle.h2_core.specs.Connections use Costs, Ending, Split, Took, ends_flag, part, setting
 from Rattle.h2_core.specs.Flow use room
+from Rattle.h2_core.specs.Patience use Calm, Charged
 from Rattle.h2_core.specs.Phases use Receives, Sends, after_receiving, after_sending
-from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, IsLive, at, kept, phase_in, phase_or
+from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, IsLive, at, kept, owes_in, phase_in, phase_or
 from Rattle.h2_core.types use
-    Abort, Closed, Gone, Idle, Nothing, connection-Connection as Connection, connection-Event as Event,
+    Abort, Closed, Fields, Gone, Idle, Nothing, connection-Connection as Connection, connection-Event as Event,
     phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
-from RattleGenerated.Prelude use None, Ok, Option, Some, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
-from Rattle.h2_core.specs.Frames use head_bytes, word
+from RattleGenerated.Prelude use None, Ok, Option, Some, inl, inr, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.h2_core.specs.Frames use framed, head_bytes, word, word_bytes
 from Prim.Native.Nat use suc, zero
 from native.Bool use eqb
 from native.List use drop, get_or, length, take
-from std.Bool use cond
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use cond, false
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Path use refl, subst, sym
 
 -- What is known of a stream that is there.
@@ -100,15 +102,44 @@ opens_sent old new id one act between fresh now is =
     , subst (λ phase. Sends phase act (phase_in new id)) was
         (subst (Sends Idle act) will ((follows_sent Idle one.phase act).0 is)) )
 
+-- Whether a response is still to come stays the same if a stream is put back.
+pub owes_the_same : (old new : Streams) (id : ℕ) (got one : Stream) → at old.list id ≡ Some got → one.owes ≡ got.owes → one.id ≡ id
+    → ((other : ℕ) → at new.list other ≡ cond (eqb other one.id) (kept one) (at old.list other))
+    → (owes_in new id ≡ owes_in old id) ⊎ (at new.list id ≡ None)
+owes_the_same old new id got one is same its puts = by_kept (kept one) refl
+  where
+    here : (left : Option Stream) → kept one ≡ left → at new.list id ≡ left
+    here left as_ = grind (puts id, its, as_)
+    by_kept : (left : Option Stream) → kept one ≡ left → (owes_in new id ≡ owes_in old id) ⊎ (at new.list id ≡ None)
+    by_kept None as_ = inr (here None as_)
+    by_kept (Some left) as_ = inl (grind (here (Some left) as_, as_, same, is))
+
+-- A stream that this side has reset: the RST_STREAM frame is there.
+pub reset_costs : (old new : Connection) (id code : ℕ)
+    → new.out ≡ old.out ++ head_bytes (record { length = 4; kind = 3; flags = 0; stream = id }) ++ word_bytes code
+    → Charged old new → Costs Nothing old new
+reset_costs old new id code is charged = (charged, (id, code, old.out, [], grind, grind (lists, is, the_frame)))
+  where
+    the_frame : framed 3 0 id (word_bytes code) ≡ head_bytes (record { length = 4; kind = 3; flags = 0; stream = id }) ++ word_bytes code
+    the_frame = refl
+
+-- Fields without END_STREAM never close a stream.
+pub stays_open : (old new : Phase) → after_sending old (Fields false) ≡ Some new → new ≡ Closed → ⊥
+stays_open old new is closed = grind (is, closed)
+
+pub kept_or_gone : (one : Stream) → (kept one ≡ None) × (one.phase ≡ Closed) ⊎ (kept one ≡ Some one) × (one.phase ≡ Closed → ⊥)
+kept_or_gone one = grind
+
 -- A frame that was wrong changes nothing that shows, so what follows it is all that happened.
 pub after_error : (first second : ℕ) (event : Event) (old middle new : Connection) → Ending event
-    → Took first Nothing old middle → Took second event middle new → Took (first + second) event old new
-after_error first second (Gone id code) old middle new ending before (((one, there), (receives, others, more, same_window), gone), less, held, tired) =
+    → Took first Nothing old middle → Calm old middle → length old.out ≤ length middle.out → Took second event middle new
+    → Took (first + second) event old new
+after_error first second (Gone id code) old middle new ending before calm_ longer_ (((one, there), (receives, others, more, same_window), gone), less, held, tired, costs) =
     let same : phase_in middle.streams id ≡ phase_in old.streams id = grind only (there, before) in
     ( ( (one, grind only (there, before))
       , ( subst (λ phase. Receives phase Abort (phase_in new.streams id)) same receives, grind (others, before), grind (more, before), grind (same_window, before)), gone )
-    , grind (less, before), grind (held, before), grind (tired, before))
-after_error first second event old middle new ending before after = grind (ending, before, after)
+    , grind (less, before), grind (held, before), grind (tired, before), grind only (costs, calm_))
+after_error first second event old middle new ending before calm_ longer_ after = grind (ending, before, calm_, longer_, after)
 
 -- One more frame of a header block.
 pub one_more : (id kind flags : ℕ) (first rest bytes : List ℕ) → length first ≡ 16384 → Split id 9 0 rest bytes

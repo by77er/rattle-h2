@@ -1,3 +1,4 @@
+pub mod Alone
 pub mod Arrivals
 pub mod Bits
 pub mod Blocks
@@ -13,6 +14,7 @@ pub mod HuffmanCode
 pub mod Items
 pub mod Messages
 pub mod Numbers
+pub mod Patience
 pub mod Phases
 pub mod StaticTable
 pub mod Streams

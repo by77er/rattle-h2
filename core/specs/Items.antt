@@ -1,8 +1,8 @@
 -- What a connection sends, as the program sees it: fields and bodies, and other frames in between.
 from Rattle.h2_core.specs.Blocks use AreShort, block_of
 from Rattle.h2_core.specs.Connections use Split, ends_flag
-from Rattle.h2_core.specs.Frames use head_bytes, head_of
-from Rattle.h2_core.types use hpack-table-Field as Field
+from Rattle.h2_core.specs.Frames use framed, word_bytes
+from Rattle.h2_core.types use connection-Connection as Connection, hpack-table-Field as Field
 from RattleGenerated.Prelude use ℕ, ◌<◌, ◌≡◌, ◌≤◌, ⊤
 from native.List use drop, length
 from std.Bool use Bool
@@ -19,9 +19,6 @@ pub data Item : Type 0 where
 
 abbrev pub IsStream : ℕ → Type 0
 IsStream id = (0 < id) × (id < 2147483648)
-
-abbrev pub framed : (kind flags id : ℕ) → List ℕ → List ℕ
-framed kind flags id payload = head_bytes (head_of kind flags id payload) ++ payload
 
 -- The bytes of an item. The highest bit of a stream's number is reserved, and isn't read (4.1).
 abbrev pub WrittenAs : Item → List ℕ → Type 0
@@ -40,25 +37,42 @@ abbrev pub IsOwn : Item → Type 0
 IsOwn (other_item _ _ _ _) = ⊥
 IsOwn _ = ⊤
 
--- These bytes are whole items, one after the other, and those that aren't other frames are these.
-pub data Carries : List Item → List ℕ → Type 0 where
-  empty : Carries [] []
-  other_too : {items : List Item} {bytes more payload : List ℕ} {kind flags id : ℕ} → Carries items bytes
-      → WrittenAs (other_item kind flags id payload) more → Carries items (bytes ++ more)
-  own_too : {items : List Item} {bytes more : List ℕ} {one : Item} → Carries items bytes → IsOwn one → WrittenAs one more
-      → Carries (items ++ [ one ]) (bytes ++ more)
+-- These bytes are whole items, one after the other, and those that aren't other frames are these. `said` is the last number in
+-- a GOAWAY frame, and none is higher than the one before it (6.8).
+pub data Carries : (said : ℕ) → List Item → List ℕ → Type 0 where
+  empty : {said : ℕ} → Carries said [] []
+  other_too : {said : ℕ} {items : List Item} {bytes more payload : List ℕ} {kind flags id : ℕ} → Carries said items bytes
+      → (kind ≡ 7 → ⊥) → WrittenAs (other_item kind flags id payload) more → Carries said items (bytes ++ more)
+  goodbye_too : {said last code : ℕ} {items : List Item} {bytes : List ℕ} → Carries said items bytes → last ≤ said
+      → Carries last items (bytes ++ framed 7 0 0 (word_bytes last ++ word_bytes code))
+  own_too : {said : ℕ} {items : List Item} {bytes more : List ℕ} {one : Item} → Carries said items bytes → IsOwn one → WrittenAs one more
+      → Carries said (items ++ [ one ]) (bytes ++ more)
 
--- The output has grown by other frames only. That holds for what is left of it if some was skipped at the start, such as a
--- client's preface, and with what was given out before it.
-abbrev pub Works : (old new : List ℕ) → Type 0
-Works old new =
+-- Something was added to the output. If what there was before carries some items, what there is now carries these. That
+-- holds for what is left of it if some was skipped at the start, such as a client's preface, and with what was given out
+-- before it.
+abbrev pub Goes : (was is : ℕ) → (then_ : List Item → List Item) → (old new : List ℕ) → Type 0
+Goes was is then_ old new =
     (length old ≤ length new)
-    × ((items : List Item) (before : List ℕ) (skip : ℕ) → skip ≤ length (before ++ old) → Carries items (drop skip (before ++ old))
-      → Carries items (drop skip (before ++ new)))
+    × ((items : List Item) (before : List ℕ) (skip : ℕ) → skip ≤ length (before ++ old)
+      → Carries was items (drop skip (before ++ old)) → Carries is (then_ items) (drop skip (before ++ new)))
 
--- or by this item.
-abbrev pub Adds : Item → (old new : List ℕ) → Type 0
-Adds one old new =
+-- Only other frames, and no GOAWAY, or this item.
+abbrev pub Grows : (old new : List ℕ) → Type 0
+Grows old new =
     (length old ≤ length new)
-    × ((items : List Item) (before : List ℕ) (skip : ℕ) → skip ≤ length (before ++ old) → Carries items (drop skip (before ++ old))
-      → Carries (items ++ [ one ]) (drop skip (before ++ new)))
+    × ((said : ℕ) (items : List Item) (before : List ℕ) (skip : ℕ) → skip ≤ length (before ++ old)
+      → Carries said items (drop skip (before ++ old)) → Carries said items (drop skip (before ++ new)))
+
+abbrev pub GrowsBy : Item → (old new : List ℕ) → Type 0
+GrowsBy one old new =
+    (length old ≤ length new)
+    × ((said : ℕ) (items : List Item) (before : List ℕ) (skip : ℕ) → skip ≤ length (before ++ old)
+      → Carries said items (drop skip (before ++ old)) → Carries said (items ++ [ one ]) (drop skip (before ++ new)))
+
+-- The same of a connection, which may have said goodbye.
+abbrev pub Works : (old new : Connection) → Type 0
+Works old new = Goes old.said new.said (λ items. items) old.out new.out
+
+abbrev pub Adds : Item → (old new : Connection) → Type 0
+Adds one old new = Goes old.said new.said (λ items. items ++ [ one ]) old.out new.out

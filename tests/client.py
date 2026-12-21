@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the example server with the `h2` library for Python, which knows nothing of this one.
 
-PYTHONPATH=WHEELS tests/client.py PORT
+PYTHONPATH=WHEELS tests/client.py PORT [CHECK]...
 """
 
 import random
@@ -14,6 +14,8 @@ import h2.connection
 import h2.errors
 import h2.events
 import h2.settings
+import hpack
+import hyperframe.frame
 
 PORT = int(sys.argv[1])
 
@@ -174,8 +176,8 @@ def rapid_reset():
     """CVE-2023-44487: a client that keeps opening and resetting streams loses its connection."""
     client = Client()
     try:
-        for _ in range(3000):
-            client.core.reset_stream(client.request("/slow"))
+        for _ in range(6000):
+            client.core.reset_stream(client.request("/"))
             client.flush()
         while client.pump():
             pass
@@ -184,10 +186,185 @@ def rapid_reset():
     assert client.over in (h2.errors.ErrorCodes.ENHANCE_YOUR_CALM, "closed"), client.over
 
 
-CHECKS = [hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset]
+def rapid_reset_slow():
+    """The same on requests whose answers take a second. Once the server has no room for more of them it refuses those that
+    come, and a refused request does no work and costs nothing. So a short burst may pass, but one that goes on doesn't."""
+    client = Client()
+    began = time.time()
+    try:
+        while client.over is None and time.time() < began + 60:
+            for _ in range(100):
+                client.core.reset_stream(client.request("/slow"))
+            client.flush()
+            client.socket.settimeout(0.01)
+            try:
+                if not client.pump():
+                    break
+            except TimeoutError:
+                pass
+            client.socket.settimeout(20)
+        while client.pump():
+            pass
+    except (ConnectionError, h2.exceptions.ProtocolError):
+        client.over = client.over or "closed"
+    assert client.over in (h2.errors.ErrorCodes.ENHANCE_YOUR_CALM, "closed"), client.over
+    print(f"   it ended after {time.time() - began:.1f} s")
+
+
+def slow_leavers():
+    """Visitors who leave at a normal pace never end a connection that others share."""
+    client = Client()
+    stays = client.request("/echo", "POST", ends=False)
+    for _ in range(260):
+        client.core.reset_stream(client.request("/slow"))
+        client.flush()
+        time.sleep(0.02)
+    client.send_all({stays: b"still here"})
+    client.finish(stays)
+    assert client.streams[stays]["body"] == b"still here"
+
+
+def leaving_costs_come_back():
+    """A crowd may leave at once, and after some time another one. Together they are more than may leave at once."""
+    client = Client()
+    stays = client.request("/echo", "POST", ends=False)
+    for wait in (12, 0):
+        for _ in range(1500):
+            client.core.reset_stream(client.request("/slow"))
+        client.flush()
+        time.sleep(wait)
+    client.send_all({stays: b"still here"})
+    client.finish(stays)
+    assert client.streams[stays]["body"] == b"still here"
+
+
+def crowd():
+    """A proxy may send this many requests before it knows the limit. Those over it are refused, and nothing else happens."""
+    client = Client()
+    streams = []
+    for _ in range(1024):
+        stream = client.core.get_next_available_stream_id()
+        client.core.send_headers(stream, [(":method", "GET"), (":scheme", "http"), (":authority", "a"), (":path", "/slow")], end_stream=True)
+        client.streams[stream] = {"body": bytearray(), "fields": None, "trailers": None, "ended": False, "reset": None}
+        streams.append(stream)
+    client.flush()
+    client.finish(*streams)
+    ends = [client.streams[stream] for stream in streams]
+    refused = [one["reset"] for one in ends if one["reset"] is not None]
+    assert set(refused) == {h2.errors.ErrorCodes.REFUSED_STREAM} and len(refused) <= 924, len(refused)
+    assert all(one["body"] == b"At last.\n" for one in ends if one["reset"] is None)
+    last = client.request("/")
+    client.finish(last)
+    assert client.streams[last]["ended"]
+
+
+def headers(stream, fields, flags=("END_HEADERS",)):
+    """A frame that the library wouldn't send."""
+    frame = hyperframe.frame.HeadersFrame(stream, hpack.Encoder().encode([(hpack.NeverIndexedHeaderTuple(*one)) for one in fields]))
+    for flag in flags:
+        frame.flags.add(flag)
+    return frame.serialize()
+
+
+def late_trailers():
+    """Trailers may still come for each of 100 streams that the server has answered and reset."""
+    client = Client()
+    streams = [client.request("/nothing", "POST", ends=False) for _ in range(100)]
+    client.finish(*streams)
+    while any(client.streams[stream]["reset"] is None for stream in streams):
+        assert client.pump(), f"the connection ended: {client.over}"
+    for stream in streams:
+        client.socket.sendall(headers(stream, [("x-sum", "1")], ("END_HEADERS", "END_STREAM")))
+    last = client.request("/")
+    client.finish(last)
+    assert client.streams[last]["ended"]
+
+
+def last_never_rises():
+    """What a GOAWAY says about the last stream isn't more than an earlier one said (RFC 9113, 6.8)."""
+    client = Client()
+    lasts = []
+    client.request("/slow")  # The connection goes on until this is answered.
+    first = client.request("/leave")
+    late = headers(first + 2, [(":method", "GET"), (":scheme", "http"), (":authority", "a"), (":path", "/")], ("END_HEADERS", "END_STREAM"))
+    data = b""
+    wrong = hyperframe.frame.PingFrame(0, b"12345678").serialize()
+    wrong = wrong[:8] + b"\x01" + wrong[9:]
+    sent = False
+    while True:
+        part = client.socket.recv(65536)
+        if not part:
+            break
+        data += part
+        while len(data) >= 9 and len(data) >= 9 + int.from_bytes(data[:3], "big"):
+            size = 9 + int.from_bytes(data[:3], "big")
+            if data[3] == 7:
+                lasts.append(int.from_bytes(data[9:13], "big"))
+            data = data[size:]
+        if lasts and not sent:
+            sent = True
+            # Another request on its way, and then a mistake, for which the server says the number again.
+            try:
+                client.socket.sendall(late + wrong)
+            except ConnectionError:
+                break
+    assert lasts and lasts == sorted(lasts, reverse=True) and lasts[0] == first, lasts
+
+
+def wrong_response():
+    """A server's own mistake costs the request that it was for, and no other."""
+    client = Client()
+    other = client.request("/slow")
+    bad = client.request("/bad")
+    client.finish(bad, other)
+    assert client.streams[bad]["reset"] is not None and client.streams[bad]["fields"] is None
+    assert client.streams[other]["body"] == b"At last.\n"
+
+
+def large_fields():
+    """So does a request with too many fields, and those after it are understood."""
+    client = Client()
+    other = client.request("/slow")
+    big = client.request("/", extra=[(f"x-{place}", "y" * 1000) for place in range(100)])
+    client.finish(big, other)
+    assert client.streams[big]["reset"] is not None
+    assert client.streams[other]["body"] == b"At last.\n"
+    last = client.request("/")
+    client.finish(last)
+    assert client.streams[last]["body"] == b"Hello from Rattle!\n"
+
+
+def bomb():
+    """A small block that stands for very many bytes ends the connection, before those are made."""
+    client = Client()
+    fields = hpack.Encoder().encode([(":method", "GET"), (":scheme", "http"), (":authority", "a"), (":path", "/"), ("x-a", "y" * 3900)])
+    frame = hyperframe.frame.HeadersFrame(1, fields + b"\xbe" * 12_000)
+    for flag in ("END_HEADERS", "END_STREAM"):
+        frame.flags.add(flag)
+    try:
+        client.socket.sendall(frame.serialize())
+        while client.over is None and client.pump():
+            pass
+    except ConnectionError:
+        client.over = client.over or "closed"
+    assert client.over in (h2.errors.ErrorCodes.ENHANCE_YOUR_CALM, "closed"), client.over
+
+
+CHECKS = [
+    hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset, rapid_reset_slow, slow_leavers,
+    leaving_costs_come_back, crowd, late_trailers, last_never_rises, wrong_response, large_fields, bomb,
+]
 
 random.seed(7)
+failed = []
 for check in CHECKS:
+    if len(sys.argv) > 2 and check.__name__ not in sys.argv[2:]:
+        continue
     start = time.time()
-    check()
-    print(f"ok {check.__name__} ({time.time() - start:.2f} s)", flush=True)
+    try:
+        check()
+        print(f"ok {check.__name__} ({time.time() - start:.2f} s)", flush=True)
+    except Exception as error:
+        failed.append(check.__name__)
+        print(f"FAILED {check.__name__}: {type(error).__name__} {str(error)[:200]}", flush=True)
+sys.exit(1 if failed else 0)

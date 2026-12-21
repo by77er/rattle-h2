@@ -4,17 +4,20 @@
 //! [`Connection::step`] takes one frame from the bytes that have come, and says what happened. What there is to send is
 //! in [`Connection::take_output`].
 
-ghost { from Rattle.h2_core.specs.Arrivals use Cuts, Failed, FromFrame, HasOr, Joins, KeepsInput, May, SameInput, SameInputOr, Takes, Understands, begun, is_over };
+ghost { from Rattle.h2_core.specs.Alone use Begins, BeginsOr, EndsBlock, HarmsOne };
+ghost { from Rattle.h2_core.specs.Arrivals use Cuts, decoded, Failed, FromFrame, HasOr, Joins, KeepsInput, May, SameInput, SameInputOr, Takes, Understands, begun, is_over };
 ghost { from Rattle.h2_core.specs.Blocks use AreShort, block_of };
-ghost { from Rattle.h2_core.specs.Connections use Ending, Opened, Quiet, SameWindow, Says, SentData, Sent, Split, Took, TookOr, energy, ends_flag, held, setting };
+ghost { from Rattle.h2_core.specs.Patience use Calm, Passed };
+ghost { from Rattle.h2_core.specs.Connections use Dropped, Ending, Opened, Quiet, SameWindow, Says, SentData, Sent, Split, Fresh, Rests, SaysWell, Took, TookOr, ends_flag, held, setting };
 ghost { from Rattle.h2_core.specs.Flow use room };
 ghost { from Rattle.h2_core.specs.Frames use head_bytes, read_frame, word_bytes };
-ghost { from Rattle.h2_core.specs.Items use Carries, Works, body_item, fields_item, Adds };
-ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, missing_in, phase_in, waits_in };
-ghost { from Rattle.h2_core.types use Abort, Bytes, Fields, Leaving, Room, Start, Wait, Idle, Over, connection-Event as Event, stream-Stream as Stream, Nothing };
+ghost { from Rattle.h2_core.specs.Items use Carries, Grows, GrowsBy, Works, body_item, fields_item, Adds };
+ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, missing_in, owes_in, phase_in, waits_in };
+ghost { from Rattle.h2_core.types use Abort, Bytes, Fields, Leaving, Room, Start, Wait, Idle, Over, connection-Event as Event, frame-Frame as Frame, stream-Stream as Stream, Nothing };
 ghost { from native.Bool use eqb };
 ghost { from native.List use drop, length, take };
-ghost { from std.Bool use cond };
+ghost { from std.Bool use Bool, cond, false, true };
+ghost { from std.List use List };
 
 use crate::fault::{
     COMPRESSION_ERROR, ENHANCE_YOUR_CALM, FLOW_CONTROL_ERROR, FRAME_SIZE_ERROR, Fault, NO_ERROR, PROTOCOL_ERROR,
@@ -23,8 +26,9 @@ use crate::fault::{
 use crate::flow::Window;
 use crate::frame::{self, Frame, HEAD_LENGTH, Head, put_word};
 use crate::hpack::block;
-use crate::hpack::table::{Field, Table};
+use crate::hpack::table::{self, Field, Table};
 use crate::message;
+use crate::patience::Patience;
 use crate::phase::{self, Act, Phase};
 use crate::stream::{Credit, Part, START, Stream};
 use crate::streams::Streams;
@@ -39,18 +43,18 @@ pub const MOST_PAYLOAD: u32 = 16_384;
 /// How many requests of a connection may be open. A client keeps to its server's limit too, if that is lower.
 pub const MOST_STREAMS: usize = 100;
 
-/// The bytes of a header block, and the frames that it may come in.
-pub const MOST_BLOCK: usize = 65_536;
+/// The bytes of a header block, and the frames that it may come in. More of either ends the connection.
+pub const MOST_BLOCK: usize = 262_144;
 pub const MOST_PARTS: u32 = 64;
 
-/// What the sizes of a message's fields may add up to.
+/// What the sizes of a message's fields may add up to. If it's more, that ends the stream.
 pub const MOST_FIELDS: u32 = 65_536;
+
+/// How much of them is still read then, since the table has to see the whole block. If it's more, that ends the connection.
+const MOST_READ: u32 = 262_144;
 
 /// How much of all bodies together this side takes before the program has consumed any of it.
 pub const MOST_BODIES: u32 = 1_048_576;
-
-/// How many streams may end early before [`Connection::forgive`].
-pub const PATIENCE: u32 = 200;
 
 /// How many streams that this side has reset it remembers, since frames of theirs may still be on the way.
 const MOST_FORGOTTEN: usize = 64;
@@ -93,7 +97,7 @@ struct Pending {
     ends: bool,
     block: Vec<u8>,
     parts: u32,
-    ghost small: { (length block ≤ 65536) × (parts ≤ 64) × (stream < 2147483648) },
+    ghost small: { (length block ≤ 262144) × (parts ≤ 64) × (stream < 2147483648) },
 }
 
 #[derive(Drop)]
@@ -112,35 +116,39 @@ pub struct Connection {
     start: u32,
     window: Window,
     credit: Credit,
-    patience: u32,
+    patience: Patience,
+    /// Whether it has ended because too many streams ended early.
+    tired: bool,
+    /// The lowest number that a GOAWAY frame of this side has given.
+    said: u32,
     forgotten: Vec<u32>,
     /// The highest stream that there was no more room for in `forgotten`.
     horizon: u32,
     out: Vec<u8>,
     ghost low: { streams.last < 2147483648 },
-    ghost few: { (length streams.list ≤ 100) × (patience ≤ 200) × (length forgotten ≤ 64) },
+    ghost few: { (length streams.list ≤ 100) × (length forgotten ≤ 64) },
     ghost fit: { (start ≤ 2147483647) × AllFit start streams.list × (room 65535 window ≤ 2147483647) },
 }
 
 impl Connection {
     /// A server's side of a new connection, with its settings already in its output.
     pub fn new() -> Connection
-        ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × (result.patience ≡ 200) }
+        ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × Fresh result }
         ensures role { result.is_client ≡ false }
         ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
         ensures input { (result.pending ≡ None) × (result.greeted ≡ false) }
-        ensures whole { Carries [] result.out }
+        ensures whole { Carries result.said [] result.out }
     {
         Connection::with(false, 3, MOST_STREAMS as u32)
     }
 
     /// A client's side of a new connection, with the preface and its settings already in its output.
     pub fn client() -> Connection
-        ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × (result.patience ≡ 200) }
+        ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × Fresh result }
         ensures role { result.is_client ≡ true }
         ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
         ensures input { (result.pending ≡ None) × (result.greeted ≡ true) }
-        ensures whole { (take 24 result.out ≡ types.connection-PREFACE) × Carries [] (drop 24 result.out) }
+        ensures whole { (take 24 result.out ≡ types.connection-PREFACE) × Carries result.said [] (drop 24 result.out) }
     {
         // The server may not push (8.4).
         let mut connection = Connection::with(true, 2, 0);
@@ -150,11 +158,11 @@ impl Connection {
 
     /// Its settings are this one, and how large all fields of a message may be.
     fn with(is_client: bool, name: u8, value: u32) -> Connection
-        ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × (result.patience ≡ 200) }
+        ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × Fresh result }
         ensures role { result.is_client ≡ is_client }
         ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
         ensures input { (result.pending ≡ None) × (result.greeted ≡ is_client) }
-        ensures whole { Carries [] result.out }
+        ensures whole { Carries result.said [] result.out }
     {
         let mut settings = Vec::new();
         put_setting(&mut settings, name, value);
@@ -176,7 +184,9 @@ impl Connection {
             start: START,
             window: Window::new(),
             credit: Credit::new(MOST_BODIES),
-            patience: PATIENCE,
+            patience: Patience::usual(),
+            tired: false,
+            said: 2_147_483_647,
             forgotten: Vec::new(),
             horizon: 0,
             out,
@@ -191,7 +201,8 @@ impl Connection {
         ensures used { result.0 ≤ length input.now }
         ensures input { 0 < result.0 → self.old.greeted ≡ true → Takes input.now result.0 result.1 self.old self.new }
         ensures waits { (result.0 ≡ 0 → KeepsInput self.old self.new ⊎ Failed self.new) × (0 < result.0 → self.old.greeted ≡ false → Failed self.new ⊎ (self.new.greeted ≡ true) × (self.new.pending ≡ self.old.pending)) }
-        ensures whole { Works self.old.out self.new.out }
+        ensures alone { 0 < result.0 → self.old.greeted ≡ true → self.old.failed ≡ None → HarmsOne input.now result.1 self.old self.new }
+        ensures whole { Works self.old self.new }
     {
         if let Some(code) = self.failed {
             return (0, self.over(code));
@@ -220,7 +231,12 @@ impl Connection {
         ensures input {
             Understands (read_frame head payload.now) result self.old self.new × (self.new.greeted ≡ self.old.greeted)
         }
-        ensures whole { Works self.old.out self.new.out }
+        ensures alone {
+            (frame : Frame) (id : ℕ) (ends : Bool) (bytes : List ℕ) → read_frame head payload.now ≡ Ok frame
+            → EndsBlock self.old frame id ends bytes → 0 < self.old.patience.left
+            → Begins id result × (self.new.failed ≡ self.old.failed)
+        }
+        ensures whole { Works self.old self.new }
     {
         match self.take(head, payload) {
             Ok(event) => event,
@@ -236,7 +252,7 @@ impl Connection {
             KeepsInput self.old self.new × (result.0 ≡ 0)
             ⊎ Failed self.new ⊎ (0 < result.0) × (self.new.greeted ≡ true) × (self.new.pending ≡ self.old.pending)
         }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         let count = if input.len() < 24 { input.len() } else { 24 };
         if input[..count] != PREFACE[..count] {
@@ -253,7 +269,7 @@ impl Connection {
         ensures { Took 0 result self.old self.new }
         ensures ending { Ending result }
         ensures input { (is_over result ≡ true) × SameInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         self.streams.clear();
         Event::Over { code }
@@ -263,7 +279,7 @@ impl Connection {
     pub fn close(&mut self, code: u32)
         ensures { Took 0 (Over code) self.old self.new }
         ensures input { KeepsInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         if self.failed.is_none() {
             self.failed = Some(code);
@@ -276,11 +292,10 @@ impl Connection {
         ensures { Took 17 result self.old self.new }
         ensures ending { Ending result }
         ensures input { (is_over result ≡ true) × Failed self.new × (self.new.greeted ≡ self.old.greeted) }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         self.failed = Some(code);
-        let last = self.last_of_peer();
-        put_goaway(&mut self.out, last, code);
+        self.say_goodbye(code);
         self.over(code)
     }
 
@@ -289,12 +304,30 @@ impl Connection {
         if self.is_client { 0 } else { self.streams.last() }
     }
 
+    /// Tells the peer which streams this side has taken. The number may be lower than an earlier one, but never higher (6.8).
+    fn say_goodbye(&mut self, code: u32)
+        ensures {
+            (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
+            × (self.new.patience ≡ self.old.patience) × (self.new.tired ≡ self.old.tired)
+            × (length self.new.out ≡ length self.old.out + 17)
+        }
+        ensures input { SameInput self.old self.new }
+        ensures whole { Works self.old self.new }
+    {
+        let last = self.last_of_peer();
+        if last < self.said {
+            self.said = last;
+        }
+        put_goaway(&mut self.out, self.said, code);
+    }
+
     /// Ends a stream by an error (5.4.2).
     fn abort(&mut self, stream: u32, code: u32) -> Event
         ensures { Took 30 result self.old self.new }
         ensures ending { Ending result }
         ensures input { SameInputOr result self.old self.new × (self.new.greeted ≡ self.old.greeted) }
-        ensures whole { Works self.old.out self.new.out }
+        ensures alone { at self.old.streams.list stream ≡ None → 0 < self.old.patience.left → (result ≡ Nothing) × (self.new.failed ≡ self.old.failed) }
+        ensures whole { Works self.old self.new }
     {
         put_reset(&mut self.out, stream, code);
         self.forget(stream);
@@ -303,15 +336,16 @@ impl Connection {
 
     /// A stream has ended early, if it was there. A peer that does it all the time loses the connection.
     fn drop_early(&mut self, stream: u32, code: u32) -> Event
-        ensures { Took 17 result self.old self.new }
+        ensures { Dropped stream result self.old self.new }
         ensures ending { Ending result }
         ensures input { SameInputOr result self.old self.new × (self.new.greeted ≡ self.old.greeted) }
-        ensures whole { Works self.old.out self.new.out }
+        ensures alone { at self.old.streams.list stream ≡ None → 0 < self.old.patience.left → (result ≡ Nothing) × (self.new.failed ≡ self.old.failed) }
+        ensures whole { Works self.old self.new }
     {
-        if self.patience == 0 {
+        if !self.patience.take() {
+            self.tired = true;
             return self.fail(ENHANCE_YOUR_CALM);
         }
-        self.patience -= 1;
         if !self.is_open(stream) {
             return Event::Nothing;
         }
@@ -322,7 +356,8 @@ impl Connection {
     fn forget(&mut self, stream: u32)
         ensures {
             (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
-            × (self.new.patience ≡ self.old.patience) × (self.new.out ≡ self.old.out)
+            × (self.new.patience ≡ self.old.patience) × (self.new.tired ≡ self.old.tired) × (self.new.out ≡ self.old.out)
+            × (self.new.said ≡ self.old.said)
         }
         ensures input { SameInput self.old self.new }
     {
@@ -339,7 +374,11 @@ impl Connection {
         requires { (head.length ≡ length payload.now) × (head.stream < 2147483648) }
         ensures { TookOr 34 result self.old self.new }
         ensures input { FromFrame (read_frame head payload.now) result self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures alone {
+            (frame : Frame) (id : ℕ) (ends : Bool) (bytes : List ℕ) → read_frame head payload.now ≡ Ok frame
+            → EndsBlock self.old frame id ends bytes → BeginsOr id result self.new × (self.new.failed ≡ self.old.failed)
+        }
+        ensures whole { Works self.old self.new }
     {
         // Nothing can come between the frames of a header block (4.3).
         if let Some(pending) = &self.pending && (head.kind != 9 || head.stream != pending.stream) {
@@ -383,7 +422,12 @@ impl Connection {
         ensures input {
             Joins pending.stream pending.ends (pending.block ++ part.now) is_whole result self.old self.new × (self.new.greeted ≡ self.old.greeted)
         }
-        ensures whole { Works self.old.out self.new.out }
+        ensures alone {
+            is_whole ≡ true → pending.parts < 64 → length (pending.block ++ part.now) ≤ 262144
+            → (decoded self.old (pending.block ++ part.now) ≡ None → ⊥) → self.old.is_client ≡ false
+            → self.old.streams.last < pending.stream → BeginsOr pending.stream result self.new × (self.new.failed ≡ self.old.failed)
+        }
+        ensures whole { Works self.old self.new }
     {
         if pending.parts >= MOST_PARTS || part.len() > MOST_BLOCK - pending.block.len() {
             return Err(Fault::OfConnection(ENHANCE_YOUR_CALM));
@@ -395,7 +439,7 @@ impl Connection {
             return Ok(Event::Nothing);
         }
         // Whatever becomes of the stream, the table has to see the block.
-        let fields = block::read(&mut self.table, &pending.block, MOST_FIELDS)?;
+        let fields = block::read(&mut self.table, &pending.block, MOST_READ)?;
         if pending.stream <= self.streams.last() {
             if self.is_client {
                 self.take_answer(pending.stream, fields, pending.ends)
@@ -414,7 +458,7 @@ impl Connection {
         requires { stream ≤ self.old.streams.last }
         ensures { TookOr 0 result self.old self.new }
         ensures input { HasOr stream fields ends result × SameInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         let Some(mut one) = self.streams.get(stream) else {
             if self.has_forgotten(stream) {
@@ -422,6 +466,9 @@ impl Connection {
             }
             return Err(Fault::OfConnection(STREAM_CLOSED));
         };
+        if !table::fit(&fields, MOST_FIELDS) {
+            return Err(Fault::OfStream(stream, ENHANCE_YOUR_CALM));
+        }
         one.take_trailers(ends)?;
         if !message::check_trailers(&fields) {
             return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
@@ -435,7 +482,7 @@ impl Connection {
         requires { (stream ≤ self.old.streams.last) × (self.old.is_client ≡ true) }
         ensures { TookOr 0 result self.old self.new }
         ensures input { HasOr stream fields ends result × SameInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         let Some(mut one) = self.streams.get(stream) else {
             if self.has_forgotten(stream) {
@@ -445,6 +492,9 @@ impl Connection {
         };
         if one.part == Part::Body {
             return self.take_trailers(stream, fields, ends);
+        }
+        if !table::fit(&fields, MOST_FIELDS) {
+            return Err(Fault::OfStream(stream, ENHANCE_YOUR_CALM));
         }
         let Some(status) = message::check_response(&fields) else {
             return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
@@ -462,7 +512,7 @@ impl Connection {
     fn take_goaway(&mut self, last: u32, code: u32) -> Event
         ensures { Took 0 result self.old self.new }
         ensures input { ((result ≡ Nothing) ⊎ (result ≡ Leaving last code)) × SameInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         // A client only refuses streams that a server would begin, which it never does (6.8).
         if !self.is_client {
@@ -477,11 +527,16 @@ impl Connection {
         requires { (self.old.streams.last < stream) × (self.old.is_client ≡ false) × (stream < 2147483648) }
         ensures { TookOr 0 result self.old self.new }
         ensures input { HasOr stream fields ends result × SameInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures alone { BeginsOr stream result self.new }
+        ensures whole { Works self.old self.new }
     {
         if self.leaving || self.streams.len() >= MOST_STREAMS {
             self.streams.pass(stream);
             return Err(Fault::OfStream(stream, REFUSED_STREAM));
+        }
+        if !table::fit(&fields, MOST_FIELDS) {
+            self.streams.pass(stream);
+            return Err(Fault::OfStream(stream, ENHANCE_YOUR_CALM));
         }
         let missing = match message::check_request(&fields) {
             Some(shape) => shape.length,
@@ -495,7 +550,7 @@ impl Connection {
             return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
         }
         let phase = phase::receive(Phase::Idle, Act::Fields(ends), stream)?;
-        self.streams.add(Stream { id: stream, phase, window: Window::new(), credit: Credit::new(START), missing, part: Part::Body });
+        self.streams.add(Stream { id: stream, phase, window: Window::new(), credit: Credit::new(START), missing, part: Part::Body, owes: true });
         Ok(Event::Request { stream, fields, ends })
     }
 
@@ -503,7 +558,7 @@ impl Connection {
         requires { length data.now ≤ whole }
         ensures { TookOr 26 result self.old self.new }
         ensures input { let bytes = data.now in May (Bytes stream bytes ends) result × SameInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         if stream > self.streams.last() {
             return Err(Fault::OfConnection(PROTOCOL_ERROR));
@@ -532,7 +587,7 @@ impl Connection {
     fn take_reset(&mut self, stream: u32, code: u32) -> Result<Event, Fault>
         ensures { TookOr 17 result self.old self.new }
         ensures input { Cuts result self.old self.new × (self.new.greeted ≡ self.old.greeted) }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         if stream > self.streams.last() {
             return Err(Fault::OfConnection(PROTOCOL_ERROR));
@@ -547,7 +602,7 @@ impl Connection {
         requires { by ≤ 2147483647 }
         ensures { TookOr 0 result self.old self.new }
         ensures input { May (Room stream by) result × SameInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         if stream == 0 {
             // SETTINGS_INITIAL_WINDOW_SIZE doesn't change this one (6.9.2).
@@ -574,7 +629,7 @@ impl Connection {
         ensures input {
             SameInput self.old self.new × ((event : Event) → result ≡ Ok event → let size = self.new.start in let limit = self.new.limit in event ≡ Start size limit)
         }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         let mut size = self.start;
         let mut limit = self.limit;
@@ -631,15 +686,15 @@ impl Connection {
         }
         ensures rest {
             (self.new.streams.last ≡ self.old.streams.last) × SameWindow self.old self.new
-            × (self.new.credit ≡ self.old.credit) × (self.new.out ≡ self.old.out)
+            × (self.new.credit ≡ self.old.credit) × (self.new.out ≡ self.old.out) × (self.new.said ≡ self.old.said)
         }
-        ensures energy { energy self.new ≤ energy self.old }
+        ensures energy { Rests self.old self.new }
         ensures input { SameInput self.old self.new }
     {
         let count = self.streams.len();
         self.streams.put(one);
-        if self.streams.len() < count && self.patience < PATIENCE {
-            self.patience += 1;
+        if self.streams.len() < count {
+            self.patience.give();
         }
     }
 
@@ -650,7 +705,7 @@ impl Connection {
         ensures { (result ≡ self.old.out) × (self.new.out ≡ []) }
         ensures rest {
             (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
-            × (energy self.new ≡ energy self.old)
+            × Rests self.old self.new
         }
         ensures input { KeepsInput self.old self.new }
     {
@@ -683,7 +738,8 @@ impl Connection {
         }
     {
         self.is_client && !self.leaving && self.failed.is_none() && self.streams.len() < self.limit as usize
-            && self.streams.len() < MOST_STREAMS            && self.streams.last() < 0x7fff_fffe
+            && self.streams.len() < MOST_STREAMS
+            && self.streams.last() < 0x7fff_fffe
     }
 
     /// Whether a client may send more requests, now or once others have ended.
@@ -705,7 +761,7 @@ impl Connection {
             ]
         }
         ensures input { KeepsInput self.old self.new }
-        ensures whole { elim result [ Some stream ↦ Adds (fields_item stream fields.now ends) self.old.out self.new.out | None ↦ ⊤ ] }
+        ensures whole { elim result [ Some stream ↦ Adds (fields_item stream fields.now ends) self.old self.new | None ↦ ⊤ ] }
     {
         if !self.can_open() || !block::are_short(fields) {
             return None;
@@ -722,17 +778,16 @@ impl Connection {
         let last = self.streams.last();
         let stream = last + 1 + last % 2;
         let part = if shape.is_head { Part::HeadOnly } else { Part::Head };
-        self.streams.add(Stream { id: stream, phase, window: Window::new(), credit: Credit::new(START), missing: None, part });
+        self.streams.add(Stream { id: stream, phase, window: Window::new(), credit: Credit::new(START), missing: None, part, owes: false });
         // So however many requests a server refuses, that alone never ends the connection.
-        if self.patience < PATIENCE {
-            self.patience += 1;
-        }
+        self.patience.give();
         put_fields(&mut self.out, stream, fields, ends);
         Some(stream)
     }
 
-    /// Sends fields on a stream that is open: those of a response, or its trailers, which `end` it. It is false if the stream is
-    /// gone, if this side has ended it, or if a name or value has 2^28 bytes or more.
+    /// Sends fields on a stream that is open: those of a response, or after that trailers, which `end` it. It is false if the
+    /// stream is gone, if this side has ended it, if the peer would have to refuse the fields as malformed, or if a name or
+    /// value has 2^28 bytes or more.
     pub fn send_fields(&mut self, stream: u32, fields: &[Field], ends: bool) -> bool
         ensures {
             elim result [
@@ -743,11 +798,24 @@ impl Connection {
             ]
         }
         ensures input { KeepsInput self.old self.new }
-        ensures whole { result ≡ true → Adds (fields_item stream fields.now ends) self.old.out self.new.out }
+        ensures right { result ≡ true → SaysWell stream fields.now ends self.old self.new }
+        ensures whole { result ≡ true → Adds (fields_item stream fields.now ends) self.old self.new }
     {
         let Some(mut one) = self.streams.get(stream) else {
             return false;
         };
+        // What the peer would have to refuse isn't sent.
+        if one.owes {
+            let Some(status) = message::check_response(fields) else {
+                return false;
+            };
+            if status.is_interim && ends {
+                return false;
+            }
+            one.owes = status.is_interim;
+        } else if !ends || !message::check_trailers(fields) {
+            return false;
+        }
         let Some(phase) = phase::send(one.phase, Act::Fields(ends)) else {
             return false;
         };
@@ -761,7 +829,8 @@ impl Connection {
     }
 
     /// Sends as much of these bytes as one frame and the windows allow, and gives how many that was. If it was all of
-    /// them and it `ends`, that ends the response. It gives none if the stream is gone, or this side has ended it.
+    /// them and it `ends`, that ends the response. It gives none if the stream is gone, if this side has ended it, or if a
+    /// response's fields haven't been sent.
     pub fn send_data(&mut self, stream: u32, data: &[u8], ends: bool) -> Option<usize>
         ensures {
             elim result [
@@ -776,10 +845,13 @@ impl Connection {
         ensures input { KeepsInput self.old self.new }
         ensures whole {
             (count : ℕ) → result ≡ Some count
-            → (self.new ≡ self.old) ⊎ Adds (body_item stream (take count data.now) (ends && eqb count (length data.now))) self.old.out self.new.out
+            → (self.new ≡ self.old) ⊎ Adds (body_item stream (take count data.now) (ends && eqb count (length data.now))) self.old self.new
         }
     {
         let mut one = self.streams.get(stream)?;
+        if one.owes {
+            return None;
+        }
         let room = least(least(self.window.room(START), one.window.room(self.start)), MOST_PAYLOAD);
         let count = if data.len() < room as usize { data.len() as u32 } else { room };
         let ends = ends && count as usize == data.len();
@@ -800,11 +872,11 @@ impl Connection {
     pub fn reset(&mut self, stream: u32, code: u32)
         ensures {
             (self.new ≡ self.old)
-            ⊎ (Sent stream Abort self.old self.new × (self.new.window ≡ self.old.window)
+            ⊎ (Sent stream Abort self.old self.new × (self.new.window ≡ self.old.window) × (at self.new.streams.list stream ≡ None)
               × (self.new.out ≡ self.old.out ++ head_bytes (record { length = 4; kind = 3; flags = 0; stream = stream }) ++ word_bytes code))
         }
         ensures input { KeepsInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         if !self.is_open(stream) {
             return;
@@ -824,15 +896,16 @@ impl Connection {
         ensures waits {
             (id : ℕ) → (waits_in self.new.streams id ≡ waits_in self.old.streams id)
             × (missing_in self.new.streams id ≡ missing_in self.old.streams id)
+            × (owes_in self.new.streams id ≡ owes_in self.old.streams id)
             × (at self.old.streams.list id ≡ None → at self.new.streams.list id ≡ None)
         }
         ensures others { OnlyAt stream self.old.streams self.new.streams }
         ensures rest {
-            SameWindow self.old self.new × (energy self.new ≤ energy self.old)
+            SameWindow self.old self.new × Rests self.old self.new
             × (length self.new.out ≤ length self.old.out + 26)
         }
         ensures input { SameInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         self.give_back(count);
         if let Some(mut one) = self.streams.get(stream) {
@@ -849,10 +922,10 @@ impl Connection {
         ensures { held self.new.credit ≡ held self.old.credit - count }
         ensures rest {
             (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new
-            × (energy self.new ≡ energy self.old) × (length self.new.out ≤ length self.old.out + 13)
+            × Rests self.old self.new × (length self.new.out ≤ length self.old.out + 13)
         }
         ensures input { SameInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         let by = self.credit.consume(count);
         if by > 0 {
@@ -860,32 +933,53 @@ impl Connection {
         }
     }
 
-    /// Lets this many more streams end early. A server calls it as time passes.
-    pub fn forgive(&mut self, count: u32)
-        ensures { energy self.new ≤ energy self.old + count }
+    /// How many milliseconds have passed since some time that never changes. A server says it before its steps, since the
+    /// patience for streams that end early comes back with time.
+    pub fn pass(&mut self, now: u64)
+        ensures { Passed now self.old.patience self.new.patience × (self.new.tired ≡ self.old.tired) }
         ensures rest {
             (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
             × (self.new.out ≡ self.old.out)
         }
         ensures input { KeepsInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
-        self.patience = if count < PATIENCE - self.patience { self.patience + count } else { PATIENCE };
+        self.patience.pass(now);
+    }
+
+    /// Sets how many streams may end early, for a connection that has just begun.
+    pub fn with_patience(mut self, patience: Patience) -> Connection
+        ensures { result.patience ≡ patience }
+        ensures rest {
+            (result.streams ≡ self.streams) × (result.window ≡ self.window) × (result.start ≡ self.start)
+            × (result.is_client ≡ self.is_client) × (result.credit ≡ self.credit) × (result.out ≡ self.out)
+            × (result.said ≡ self.said) × (result.tired ≡ self.tired)
+        }
+        ensures input { (result.pending ≡ self.pending) × (result.greeted ≡ self.greeted) }
+    {
+        self.patience = patience;
+        self
+    }
+
+    /// Whether the connection has ended because too many streams ended early.
+    pub fn is_tired(&self) -> bool
+        ensures { result ≡ self.now.tired }
+    {
+        self.tired
     }
 
     /// Tells the peer to begin no more streams here, and opens none itself (6.8). Those that are open go on.
     pub fn leave(&mut self)
         ensures {
             (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
-            × (energy self.new ≡ energy self.old) × (length self.new.out ≤ length self.old.out + 17)
+            × Rests self.old self.new × (length self.new.out ≤ length self.old.out + 17)
         }
         ensures input { KeepsInput self.old self.new }
-        ensures whole { Works self.old.out self.new.out }
+        ensures whole { Works self.old self.new }
     {
         if !self.leaving && self.failed.is_none() {
             self.leaving = true;
-            let last = self.last_of_peer();
-            put_goaway(&mut self.out, last, NO_ERROR);
+            self.say_goodbye(NO_ERROR);
         }
     }
 
@@ -916,7 +1010,7 @@ fn put_window_update(out: &mut Vec<u8>, stream: u32, by: u32)
     ensures {
         out.new ≡ out.old ++ head_bytes (record { length = 4; kind = 8; flags = 0; stream = stream }) ++ word_bytes by
     }
-    ensures whole { Works out.old out.new }
+    ensures whole { Grows out.old out.new }
 {
     Head { length: 4, kind: 8, flags: 0, stream }.put(out);
     put_word(out, by);
@@ -926,7 +1020,7 @@ fn put_reset(out: &mut Vec<u8>, stream: u32, code: u32)
     ensures {
         out.new ≡ out.old ++ head_bytes (record { length = 4; kind = 3; flags = 0; stream = stream }) ++ word_bytes code
     }
-    ensures whole { Works out.old out.new }
+    ensures whole { Grows out.old out.new }
 {
     Head { length: 4, kind: 3, flags: 0, stream }.put(out);
     put_word(out, code);
@@ -942,9 +1036,9 @@ fn joined(front: &[u8], back: &[u8]) -> Vec<u8>
 
 /// A frame for the connection.
 fn put_control(out: &mut Vec<u8>, kind: u8, flags: u8, payload: &[u8])
-    requires { (1 < kind) × (kind < 9) × (length payload.now ≤ 16384) }
+    requires { (1 < kind) × (kind < 9) × (kind ≡ 7 → ⊥) × (length payload.now ≤ 16384) }
     ensures { length out.new ≡ length out.old + 9 + length payload.now }
-    ensures whole { Works out.old out.new }
+    ensures whole { Grows out.old out.new }
 {
     Head { length: payload.len() as u32, kind, flags, stream: 0 }.put(out);
     out.extend_from_slice(payload);
@@ -955,7 +1049,6 @@ fn put_goaway(out: &mut Vec<u8>, last: u32, code: u32)
         out.new
         ≡ out.old ++ head_bytes (record { length = 8; kind = 7; flags = 0; stream = 0 }) ++ word_bytes last ++ word_bytes code
     }
-    ensures whole { Works out.old out.new }
 {
     Head { length: 8, kind: 7, flags: 0, stream: 0 }.put(out);
     put_word(out, last);
@@ -968,7 +1061,7 @@ fn put_fields(out: &mut Vec<u8>, stream: u32, fields: &[Field], ends: bool)
     ensures {
         (bytes : List ℕ) × Split stream 1 (ends_flag ends) (block_of fields.now) bytes × (out.new ≡ out.old ++ bytes)
     }
-    ensures whole { (0 < stream) × (stream < 2147483648) → Adds (fields_item stream fields.now ends) out.old out.new }
+    ensures whole { (0 < stream) × (stream < 2147483648) → GrowsBy (fields_item stream fields.now ends) out.old out.new }
 {
     let mut block = Vec::new();
     block::put(&mut block, fields);

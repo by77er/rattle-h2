@@ -6,12 +6,12 @@ from Rattle.h2_core.specs.Arrivals use
     Block, Failed, Follows, IsBlock, KeepsInput, Takes, Tells, Understands, begun, completed, decoded, is_news, is_over, unfinished
 from Rattle.h2_core.specs.Blocks use AreShort, Outcome, block, block_of
 from Rattle.h2_core.specs.BothEnds use
-    ArrivesAsSent, Did, Does, GivesWhatWasSent, IsReady, Life, Matches, Run, Within, Written, gave, is_message, messages, sends,
+    ArrivesAsSent, Did, Does, GivesWhatWasSent, GoodbyesNeverRise, IsReady, Life, Matches, Run, Within, Written, gave, is_message, messages, sends,
     sent, wire, worked
 from Rattle.h2_core.specs.Connections use Split, ends_flag, part, whole
-from Rattle.h2_core.specs.Frames use FitsHead, head_bytes, head_of, read_frame, read_head
+from Rattle.h2_core.specs.Frames use FitsHead, framed, head_bytes, head_of, read_frame, read_head, word_bytes
 from Rattle.h2_core.specs.Items use
-    Carries, IsOwn, IsStream, Item, WrittenAs, body_item, empty, fields_item, framed, other_item, other_too, own_too
+    Carries, IsOwn, IsStream, Item, WrittenAs, body_item, empty, fields_item, goodbye_too, other_item, other_too, own_too
 from Rattle.h2_core.types use
     Bytes, Continuation, Data, Gone, GoAway, Headers, Interim, Leaving, Nothing, Over, Request, Response, Room, Start, Trailers,
     Wait, connection-Connection as Connection, connection-Event as Event, fault-Fault as Fault, frame-Frame as Frame, frame-Head as Head,
@@ -213,14 +213,14 @@ last_frame id ends kind flags so_far payload it real (_, inr (nine_, is, pending
 
 decodes : (fields : List Field) (it : Connection) → AreShort fields → Finds it (block_of fields) fields
 decodes fields it short found is =
-    by_what (block (length (block_of fields)) [] it.table.fields it.table.limit 65536 (block_of fields)) refl
+    by_what (block (length (block_of fields)) [] it.table.fields it.table.limit 262144 (block_of fields)) refl
   where
-    by_what : (what : Outcome) → block (length (block_of fields)) [] it.table.fields it.table.limit 65536 (block_of fields) ≡ what
+    by_what : (what : Outcome) → block (length (block_of fields)) [] it.table.fields it.table.limit 262144 (block_of fields) ≡ what
         → found ≡ fields
     by_what (Err fault) reads = absurd (grind only (is, reads))
     by_what (Ok (all, its_table, its_limit)) reads =
         let same : found ≡ all = grind only (is, reads) in
-        grind only (same, read_as_sent fields all it.table.fields its_table it.table.limit 65536 its_limit short reads)
+        grind only (same, read_as_sent fields all it.table.fields its_table it.table.limit 262144 its_limit short reads)
 
 understood : (head : Head) (payload : List ℕ) (frame : Frame) (event : Event) (old next : Connection)
     → read_frame head payload ≡ Ok frame → Understands (read_frame head payload) event old next → Follows frame event old next
@@ -399,13 +399,19 @@ own_one (fields_item _ _ _) is = refl
 own_one (body_item _ _ _) is = refl
 own_one (other_item _ _ _ _) is = absurd is
 
-laid : {items : List Item} {bytes : List ℕ} → Carries items bytes → Laid items bytes
+laid : {said : ℕ} {items : List Item} {bytes : List ℕ} → Carries said items bytes → Laid items bytes
 unfolding Written own
 laid empty = ([], refl, refl)
-laid (other_too {bytes = bytes} {more = more} {payload = payload} {kind = kind} {flags = flags} {id = id} before is) =
+laid (other_too {bytes = bytes} {more = more} {payload = payload} {kind = kind} {flags = flags} {id = id} before stays is) =
     let (all, written, mine) = laid before in
     let one = other_item kind flags id payload in
     (all ++ [ one ], written_both all one bytes more written is, grind (own_both all [ one ], mine, append-nil))
+laid (goodbye_too {last = last} {code = code} {bytes = bytes} before less) =
+    let (all, written, mine) = laid before in
+    let payload = word_bytes last ++ word_bytes code in
+    let one = other_item 7 0 0 payload in
+    ( all ++ [ one ], written_both all one bytes (framed 7 0 0 payload) written (grind, grind, grind, grind, grind, grind, grind, refl)
+    , grind (own_both all [ one ], mine, append-nil) )
 laid (own_too {bytes = bytes} {more = more} {one = one} before real is) =
     let (all, written, mine) = laid before in
     (all ++ [ one ], written_both all one bytes more written is, grind only (own_both all [ one ], mine, own_one one real))
@@ -426,20 +432,21 @@ within_own (other_item _ _ _ _ ∷ all) (event ∷ events) (inr later) = within_
 
 -- What has been given so far, with what is still in the output, but for what is skipped.
 lived : (life : List Did) (from_ to : Connection) (items : List Item) (before : List ℕ) (skip : ℕ) → Life life from_ to
-    → skip ≤ length (before ++ from_.out) → Carries items (drop skip (before ++ from_.out))
-    → Carries (items ++ sends life) (drop skip (before ++ wire life ++ to.out))
+    → skip ≤ length (before ++ from_.out) → Carries from_.said items (drop skip (before ++ from_.out))
+    → Carries to.said (items ++ sends life) (drop skip (before ++ wire life ++ to.out))
 unfolding Life sends wire
 lived [] from_ to items before skip life few is = grind (is, life, append-nil)
 lived (sent one ∷ later) from_ to items before skip (next, does, life) few is =
-    subst (λ all. Carries all (drop skip (before ++ wire later ++ to.out))) (grind (append_assoc))
+    subst (λ all. Carries to.said all (drop skip (before ++ wire later ++ to.out))) (grind (append_assoc))
       (lived later next to (items ++ [ one ]) before skip life (grind only (few, does.0, lengths)) (does.1 items before skip few is))
 lived (worked ∷ later) from_ to items before skip (next, does, life) few is =
-    lived later next to items before skip life (grind only (few, does.0, lengths)) (does.1 items before skip few is)
+    lived later next to items before skip life (grind only (few, does.0, lengths))
+      (subst (λ all. Carries next.said all (drop skip (before ++ next.out))) (grind only (append-nil)) (does.1 items before skip few is))
 lived (gave bytes ∷ later) from_ to items before skip (next, does, life) few is =
     let same : before ++ from_.out ≡ (before ++ bytes) ++ next.out = grind (does, append-nil) in
-    subst (λ all. Carries (items ++ sends later) (drop skip all)) (grind only (append_assoc))
+    subst (λ all. Carries to.said (items ++ sends later) (drop skip all)) (grind only (append_assoc))
       (lived later next to items (before ++ bytes) skip life (grind only (few, same))
-        (subst (λ all. Carries items (drop skip all)) same is))
+        (subst (λ all. Carries next.said items (drop skip all)) same (subst (λ said. Carries said items (drop skip (before ++ from_.out))) (sym does.2) is)))
 
 -- More may come behind.
 run_longer : (events : List Event) (bytes more : List ℕ) (old new : Connection) → Run events bytes old new
@@ -451,14 +458,18 @@ run_longer (event ∷ later) bytes more old new (come, rest, used, next, again, 
     , subst (λ all. Run later all again new) (grind only (behind_all used bytes more (grind only (is, takes.2, lengths))))
         (run_longer later (drop used bytes) more again new run) )
 
+pub goodbyes_never_rise : GoodbyesNeverRise
+goodbyes_never_rise life front first old new starts carries lives =
+    lived life old new [] [] (length front) lives (grind only (starts, lengths))
+      (subst (Carries old.said []) (sym (grind only (starts, drop_left front first))) carries)
+
 pub arrives_as_sent : ArrivesAsSent
 arrives_as_sent life events front first bytes from_ to old new starts carries lives all ready run =
-    let skipped : drop (length front) ([] ++ from_.out) ≡ first = grind only (starts, drop_left front first) in
-    let whole_ : Carries (sends life) (drop (length front) ([] ++ wire life ++ to.out)) =
-        lived life from_ to [] [] (length front) lives (grind only (starts, lengths)) (subst (Carries []) (sym skipped) carries) in
-    let rest : drop (length front) ([] ++ wire life ++ to.out) ≡ bytes ++ to.out =
+    let whole_ : Carries to.said (sends life) (drop (length front) (wire life ++ to.out)) =
+        goodbyes_never_rise life front first from_ to starts carries lives in
+    let rest : drop (length front) (wire life ++ to.out) ≡ bytes ++ to.out =
         grind only (all, append_assoc, drop_left front (bytes ++ to.out)) in
-    let (items, written, mine) = laid (subst (Carries (sends life)) rest whole_) in
+    let (items, written, mine) = laid (subst (Carries to.said (sends life)) rest whole_) in
     subst (λ told. Within told (messages events)) mine
       (within_own items (messages events)
         (gives_what_was_sent items (bytes ++ to.out) events old new written ready (run_longer events bytes to.out old new run)))

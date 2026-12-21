@@ -81,7 +81,7 @@ Heads id head old new =
 -- What an attempt to send a request does. A new one gets a stream and a place of its own.
 abbrev pub Begins : Begun → (fields : List Field) → (ends : Bool) → (old new : State) → Type 0
 Begins (Stream id) fields ends old new =
-    Opened id ends old.core new.core × Adds (fields_item id fields ends) old.core.out new.core.out
+    Opened id ends old.core new.core × Adds (fields_item id fields ends) old.core new.core
     × (box_at old.boxes.list id ≡ None) × OnlyBox id old.boxes.list new.boxes.list
     × ((one : Mailbox) × (box_at new.boxes.list id ≡ Some one) × (one.body ≡ []) × (one.head ≡ None)
       × (one.is_answered ≡ false) × (one.reset ≡ None) × (one.has_ended ≡ false))

@@ -70,7 +70,7 @@ fn echo(requests: &Requests, length: usize, seed: usize) {
         })
     });
     let (got, trailers) = run(read(answer)).expect("no answer");
-    writes.join().unwrap().expect("the request was cut off");
+    writes.join().expect("the request was cut off");
     assert!(got == sent, "the bytes have changed");
     assert!(trailers == 2, "the trailers are gone");
 }
@@ -91,7 +91,7 @@ fn main() {
         }));
     }
     for thread in threads {
-        thread.join().unwrap();
+        thread.join();
     }
     println!("ok many bodies both ways");
 
@@ -110,7 +110,7 @@ fn main() {
         }
     }
     for thread in threads {
-        assert!(thread.join().unwrap() == 9, "another answer");
+        assert!(thread.join() == 9, "another answer");
     }
     println!("ok 230 requests where 100 may be open, and {given_up} more gave up in the queue");
 
@@ -134,12 +134,12 @@ fn main() {
     requests.leave();
     assert!(run(requests.send_empty(&request(b"GET", b"/"))).err() == Some(NotSent::Closed), "sent after leaving");
     assert!(run(read(last)).expect("no answer").0.len() == 9, "another answer");
-    assert!(connection.join().unwrap().is_ok(), "the connection ended with an error");
+    assert!(connection.join().is_ok(), "the connection ended with an error");
     println!("ok leaving in good order");
 
     let (requests, connection) = connect(port);
     assert!(run(get(&requests, b"/")).expect("no answer").0.len() == 19, "another answer");
     drop(requests);
-    assert!(connection.join().unwrap().is_ok(), "the connection ended with an error");
+    assert!(connection.join().is_ok(), "the connection ended with an error");
     println!("ok a connection that nobody uses ends");
 }

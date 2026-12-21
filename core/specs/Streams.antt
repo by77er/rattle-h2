@@ -56,6 +56,14 @@ waits None = false
 abbrev pub waits_in : Streams → (id : ℕ) → Bool
 waits_in streams id = waits (at streams.list id)
 
+-- Whether a server still has to send the response to the request here.
+abbrev pub owes : Option Stream → Bool
+owes (Some one) = one.owes
+owes None = false
+
+abbrev pub owes_in : Streams → (id : ℕ) → Bool
+owes_in streams id = owes (at streams.list id)
+
 -- ---- Lengths that a message has given
 
 -- What is still to come of the body, if the message has said how long it is.

@@ -1,18 +1,19 @@
 from Rattle.h2_core.crate.proofs.StreamLaws use live_at, none_above
 from Rattle.h2_core.crate.proofs.ConnectionLaws use gone_on
 from Rattle.h2_core.crate.proofs.PhaseLaws use follows_received
-from Rattle.h2_core.specs.Connections use Opened, Says, energy
+from Rattle.h2_core.specs.Connections use Opened, Says, SaysWellIf, Sent, energy
+from Rattle.h2_core.specs.Patience use SameRate, newer
 from Rattle.h2_core.specs.Histories use
     AnswerComesFirst, AnsweredOnce, NoneAfterLeaving, NumbersRise, Rising, WholeBody, body_bytes, endings, openings, answers, bodies, opened,
     Begins, Does, Done, Edge, EndsEarlyBounded, FollowsTheDiagram, Life, NeverSendsTooMuch, Path, Sound, all,
-    bytes_granted, bytes_sent, early_ends, forgave, forgiven, go, other, received, requests, sent, sent_data, sent_fields,
-    sent_reset, skipped, stay, took
+    bytes_granted, bytes_sent, early_ends, latest, passed, go, other, received, requests, sent, sent_data, sent_fields,
+    Allows, SpeaksWell, Speaks, sent_reset, skipped, stay, took
 from Rattle.h2_core.specs.Phases use Receives
-from Rattle.h2_core.specs.Streams use AllLive, Between, IsLive, OnlyAt, at, missing_in, phase_in, phase_or, waits_in
+from Rattle.h2_core.specs.Streams use AllLive, Between, IsLive, OnlyAt, at, missing_in, owes_in, phase_in, phase_or, waits_in
 from Rattle.h2_core.types use
     Abort, Bytes, Closed, Fields, Content, Gone, Idle, Interim, Leaving, Nothing, Response, Over, Request, Room, Start, Trailers, Wait,
-    connection-Connection as Connection, connection-Event as Event, flow-Window as Window, phase-Phase as Phase,
-    stream-Stream as Stream, streams-Streams as Streams
+    connection-Connection as Connection, connection-Event as Event, flow-Window as Window, phase-Act as Act, phase-Phase as Phase,
+    hpack-table-Field as Field, stream-Stream as Stream, streams-Streams as Streams
 from RattleGenerated.Prelude use ◌<◌, None, Option, Some, inl, inr, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, true
@@ -37,9 +38,9 @@ one_moves (took (Gone _ _)) old new granted gone does before = grind (does, befo
 one_moves (took (Start _ _)) old new granted gone does before = grind (does, before)
 one_moves (took (Over _)) old new granted gone does before = grind (does, before)
 one_moves (sent_data _ _ _ _) old new granted gone does before = grind (does, before)
-one_moves (sent_fields _ _) old new granted gone does before = grind (does, before)
+one_moves (sent_fields _ _ _) old new granted gone does before = grind (does, before)
 one_moves (sent_reset _) old new granted gone does before = grind (does, before)
-one_moves (forgave _) old new granted gone does before = grind (does, before)
+one_moves (passed _) old new granted gone does before = grind (does, before)
 one_moves (took (Response _ _ _)) old new granted gone does before = grind (does, before)
 one_moves (took (Interim _ _)) old new granted gone does before = grind (does, before)
 one_moves (took (Leaving _ _)) old new granted gone does before = grind (does, before)
@@ -59,36 +60,174 @@ never_sends_too_much old new life begins lives = grind (all_move old new life 0 
 
 -- ---- Streams that end early
 
+-- Every step but `pass` leaves the rate and the time alone.
+one_rate : (done : Done) (old new : Connection) → Does done old new → ((now : ℕ) → done ≡ passed now → ⊥)
+    → SameRate old.patience new.patience
+one_rate (took Wait) old new does isnt = grind (does)
+one_rate (took Nothing) old new does isnt = grind (does)
+one_rate (took (Request _ _ _)) old new does isnt = grind (does)
+one_rate (took (Response _ _ _)) old new does isnt = grind (does)
+one_rate (took (Interim _ _)) old new does isnt = grind (does)
+one_rate (took (Bytes _ _ _)) old new does isnt = grind (does)
+one_rate (took (Trailers _ _)) old new does isnt = grind (does)
+one_rate (took (Gone _ _)) old new does isnt = grind (does)
+one_rate (took (Room _ _)) old new does isnt = grind (does)
+one_rate (took (Start _ _)) old new does isnt = grind (does)
+one_rate (took (Leaving _ _)) old new does isnt = grind (does)
+one_rate (took (Over _)) old new does isnt = grind (does)
+one_rate (opened _ _) old new does isnt = grind (does)
+one_rate (sent_data _ _ _ _) old new does isnt = grind (does)
+one_rate (sent_fields _ _ _) old new does isnt = grind (does)
+one_rate (sent_reset _) old new does isnt = grind (does)
+one_rate (other) old new does isnt = grind (does)
+one_rate (passed now) old new does isnt = absurd (isnt now refl)
+
 one_tires : (done : Done) (old new : Connection) → Does done old new → old.is_client ≡ false
-    → (energy new + 2 * early_ends done ≤ energy old + requests done + forgiven done) × (new.is_client ≡ false)
-one_tires (took (Room _ _)) old new does server = grind (does, server)
-one_tires (took Wait) old new does server = grind (does, server)
-one_tires (took Nothing) old new does server = grind (does, server)
-one_tires (took (Request _ _ _)) old new does server = grind (does, server)
-one_tires (took (Bytes _ _ _)) old new does server = grind (does, server)
-one_tires (took (Trailers _ _)) old new does server = grind (does, server)
-one_tires (took (Gone _ _)) old new does server = grind (does, server)
-one_tires (took (Start _ _)) old new does server = grind (does, server)
-one_tires (took (Over _)) old new does server = grind (does, server)
-one_tires (sent_data _ _ _ _) old new does server = grind (does, server)
-one_tires (sent_fields _ _) old new does server = grind (does, server)
-one_tires (sent_reset _) old new does server = grind (does, server)
-one_tires (forgave _) old new does server = grind (does, server)
-one_tires (took (Response _ _ _)) old new does server = grind (does, server)
-one_tires (took (Interim _ _)) old new does server = grind (does, server)
-one_tires (took (Leaving _ _)) old new does server = grind (does, server)
-one_tires (opened _ _) old new does server = grind (does, server)
-one_tires other old new does server = grind (does, server)
+    → ((now : ℕ) → done ≡ passed now → ⊥)
+    → (energy new + 2 * early_ends done ≤ energy old + requests done) × (new.is_client ≡ false)
+one_tires (took Wait) old new does server isnt = grind (does, server)
+one_tires (took Nothing) old new does server isnt = grind (does, server)
+one_tires (took (Request _ _ _)) old new does server isnt = grind (does, server)
+one_tires (took (Response _ _ _)) old new does server isnt = grind (does, server)
+one_tires (took (Interim _ _)) old new does server isnt = grind (does, server)
+one_tires (took (Bytes _ _ _)) old new does server isnt = grind (does, server)
+one_tires (took (Trailers _ _)) old new does server isnt = grind (does, server)
+one_tires (took (Gone _ _)) old new does server isnt = grind (does, server)
+one_tires (took (Room _ _)) old new does server isnt = grind (does, server)
+one_tires (took (Start _ _)) old new does server isnt = grind (does, server)
+one_tires (took (Leaving _ _)) old new does server isnt = grind (does, server)
+one_tires (took (Over _)) old new does server isnt = grind (does, server)
+one_tires (opened _ _) old new does server isnt = grind (does, server)
+one_tires (sent_data _ _ _ _) old new does server isnt = grind (does, server)
+one_tires (sent_fields _ _ _) old new does server isnt = grind (does, server)
+one_tires (sent_reset _) old new does server isnt = grind (does, server)
+one_tires (other) old new does server isnt = grind (does, server)
+one_tires (passed now) old new does server isnt = absurd (isnt now refl)
+
+times : (every a b : ℕ) → a ≤ b → every * a ≤ every * b
+times every a b less = grind (less)
+
+-- The same with what time gives back.
+abbrev Tires : Done → (old new : Connection) → Type 0
+Tires done old new =
+    (new.patience.every ≡ old.patience.every) × (new.is_client ≡ false) × (old.patience.since ≤ new.patience.since)
+    × (old.patience.every * (energy new + 2 * early_ends done) + old.patience.since
+      ≤ old.patience.every * (energy old + requests done) + new.patience.since)
+
+calmly : (done : Done) (old new : Connection) → SameRate old.patience new.patience
+    → (energy new + 2 * early_ends done ≤ energy old + requests done) × (new.is_client ≡ false) → Tires done old new
+calmly done old new same (less, server) =
+    ( grind only same, server, grind only same
+    , grind only (same, times old.patience.every (energy new + 2 * early_ends done) (energy old + requests done) less) )
+
+one_tires_in_time : (done : Done) (old new : Connection) → Does done old new → old.is_client ≡ false → Tires done old new
+one_tires_in_time (passed now) old new does server = grind (does, server)
+one_tires_in_time (took Wait) old new does server =
+    calmly (took Wait) old new (one_rate (took Wait) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took Wait) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took Nothing) old new does server =
+    calmly (took Nothing) old new (one_rate (took Nothing) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took Nothing) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Request a1 a2 a3)) old new does server =
+    calmly (took (Request a1 a2 a3)) old new (one_rate (took (Request a1 a2 a3)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Request a1 a2 a3)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Response a1 a2 a3)) old new does server =
+    calmly (took (Response a1 a2 a3)) old new (one_rate (took (Response a1 a2 a3)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Response a1 a2 a3)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Interim a1 a2)) old new does server =
+    calmly (took (Interim a1 a2)) old new (one_rate (took (Interim a1 a2)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Interim a1 a2)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Bytes a1 a2 a3)) old new does server =
+    calmly (took (Bytes a1 a2 a3)) old new (one_rate (took (Bytes a1 a2 a3)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Bytes a1 a2 a3)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Trailers a1 a2)) old new does server =
+    calmly (took (Trailers a1 a2)) old new (one_rate (took (Trailers a1 a2)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Trailers a1 a2)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Gone a1 a2)) old new does server =
+    calmly (took (Gone a1 a2)) old new (one_rate (took (Gone a1 a2)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Gone a1 a2)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Room a1 a2)) old new does server =
+    calmly (took (Room a1 a2)) old new (one_rate (took (Room a1 a2)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Room a1 a2)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Start a1 a2)) old new does server =
+    calmly (took (Start a1 a2)) old new (one_rate (took (Start a1 a2)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Start a1 a2)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Leaving a1 a2)) old new does server =
+    calmly (took (Leaving a1 a2)) old new (one_rate (took (Leaving a1 a2)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Leaving a1 a2)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (took (Over a1)) old new does server =
+    calmly (took (Over a1)) old new (one_rate (took (Over a1)) old new does (λ now is. absurd (grind only is)))
+      (one_tires (took (Over a1)) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (opened a1 a2) old new does server =
+    calmly (opened a1 a2) old new (one_rate (opened a1 a2) old new does (λ now is. absurd (grind only is)))
+      (one_tires (opened a1 a2) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (sent_data a1 a2 a3 a4) old new does server =
+    calmly (sent_data a1 a2 a3 a4) old new (one_rate (sent_data a1 a2 a3 a4) old new does (λ now is. absurd (grind only is)))
+      (one_tires (sent_data a1 a2 a3 a4) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (sent_fields a1 a2 a3) old new does server =
+    calmly (sent_fields a1 a2 a3) old new (one_rate (sent_fields a1 a2 a3) old new does (λ now is. absurd (grind only is)))
+      (one_tires (sent_fields a1 a2 a3) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (sent_reset a1) old new does server =
+    calmly (sent_reset a1) old new (one_rate (sent_reset a1) old new does (λ now is. absurd (grind only is)))
+      (one_tires (sent_reset a1) old new does server (λ now is. absurd (grind only is)))
+one_tires_in_time (other) old new does server =
+    calmly (other) old new (one_rate (other) old new does (λ now is. absurd (grind only is)))
+      (one_tires (other) old new does server (λ now is. absurd (grind only is)))
 
 all_tire : (old new : Connection) (life : List Done) → Life life old new → old.is_client ≡ false
-    → energy new + 2 * all early_ends life ≤ energy old + all requests life + all forgiven life
+    → old.patience.every * (energy new + 2 * all early_ends life) + old.patience.since
+      ≤ old.patience.every * (energy old + all requests life) + new.patience.since
 unfolding Life all
 all_tire old new [] life server = grind (life)
 all_tire old new (done ∷ later) (next, does, sound, life) server =
-    let one = one_tires done old next does server in grind (all_tire next new later life one.1, one.0)
+    let (rate, stays, _, one) = one_tires_in_time done old next does server in
+    grind (all_tire next new later life stays, one, rate)
+
+-- No point comes back before its time.
+in_time : (old new : Connection) (life : List Done) (start : ℕ) → Life life old new → old.patience.since ≤ start
+    → new.patience.since ≤ latest start life
+unfolding Life latest
+in_time old new [] start life low = grind (life, low)
+in_time old new (passed now ∷ later) start (next, does, sound, life) low =
+    in_time next new later (newer start now) life (grind (does, low))
+in_time old new (took Wait ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took Wait) old next does (λ now is. absurd (grind only is))))
+in_time old new (took Nothing ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took Nothing) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Request a1 a2 a3) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Request a1 a2 a3)) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Response a1 a2 a3) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Response a1 a2 a3)) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Interim a1 a2) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Interim a1 a2)) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Bytes a1 a2 a3) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Bytes a1 a2 a3)) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Trailers a1 a2) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Trailers a1 a2)) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Gone a1 a2) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Gone a1 a2)) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Room a1 a2) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Room a1 a2)) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Start a1 a2) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Start a1 a2)) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Leaving a1 a2) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Leaving a1 a2)) old next does (λ now is. absurd (grind only is))))
+in_time old new (took (Over a1) ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (took (Over a1)) old next does (λ now is. absurd (grind only is))))
+in_time old new (opened a1 a2 ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (opened a1 a2) old next does (λ now is. absurd (grind only is))))
+in_time old new (sent_data a1 a2 a3 _ ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (sent_data a1 a2 a3 _) old next does (λ now is. absurd (grind only is))))
+in_time old new (sent_fields a1 a2 a3 ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (sent_fields a1 a2 a3) old next does (λ now is. absurd (grind only is))))
+in_time old new (sent_reset _ ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (sent_reset _) old next does (λ now is. absurd (grind only is))))
+in_time old new (other ∷ later) start (next, does, sound, life) low =
+    in_time next new later start life (grind only (low, one_rate (other) old next does (λ now is. absurd (grind only is))))
 
 pub ends_early_bounded : EndsEarlyBounded
-ends_early_bounded old new life begins server lives = grind (all_tire old new life lives server, begins)
+ends_early_bounded old new life begins server lives =
+    grind (all_tire old new life lives server, in_time old new life 0 lives (grind only begins), begins)
 
 -- ---- The diagram
 
@@ -193,9 +332,9 @@ same_role (took (Leaving _ _)) old new does = grind only does
 same_role (took (Over _)) old new does = grind only does
 same_role (opened _ _) old new does = grind only does
 same_role (sent_data _ _ _ _) old new does = grind only does
-same_role (sent_fields _ _) old new does = grind only does
+same_role (sent_fields _ _ _) old new does = grind only does
 same_role (sent_reset _) old new does = grind only does
-same_role (forgave _) old new does = grind only does
+same_role (passed _) old new does = grind only does
 same_role (other) old new does = grind only does
 
 one_follows : (done : Done) (old new : Connection) (id : ℕ) → Sound old → Does done old new
@@ -223,11 +362,11 @@ one_follows (took (Room at_ _)) old new id sound does =
 one_follows (took (Over _)) old new id sound does = cut old.is_client _ _ id sound.0 sound.1 does.0.0 does.0.1
 one_follows (sent_data at_ _ _ ends) old new id sound does =
     only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (sent (Content ends) does.0.0 (never_idle _ at_ _ true sound.1 (grind only does)))) does.0.1 (grind (does))
-one_follows (sent_fields at_ ends) old new id sound does =
+one_follows (sent_fields at_ _ ends) old new id sound does =
     only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (sent (Fields ends) does.0.0 (never_idle _ at_ _ true sound.1 (grind only does)))) does.0.1 (grind (does))
 one_follows (sent_reset at_) old new id sound does =
     only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (sent Abort does.0.0 (never_idle _ at_ _ true sound.1 (grind only does)))) does.0.1 (grind (does))
-one_follows (forgave _) old new id sound does =
+one_follows (passed _) old new id sound does =
     subst (λ streams. Path old.is_client (phase_in old.streams id) (phase_in streams id)) (sym does.0) stay
 one_follows other old new id sound does = subst (Path old.is_client (phase_in old.streams id)) (sym (does.0 id)) stay
 
@@ -257,9 +396,9 @@ last_rises (took (Leaving _ _)) old new does = grind only does
 last_rises (took (Over _)) old new does = grind only does
 last_rises (opened _ _) old new does = grind only does
 last_rises (sent_data _ _ _ _) old new does = grind only does
-last_rises (sent_fields _ _) old new does = grind only does
+last_rises (sent_fields _ _ _) old new does = grind only does
 last_rises (sent_reset _) old new does = grind only does
-last_rises (forgave _) old new does = grind only does
+last_rises (passed _) old new does = grind only does
 last_rises (other) old new does = grind only does
 
 lower : (above higher : ℕ) (life : List Done) → above ≤ higher → Rising higher life → Rising above life
@@ -267,9 +406,9 @@ unfolding Rising
 lower above higher [] less rising = tt
 lower above higher (opened id _ ∷ later) less rising = (grind only (less, rising.0), rising.1, rising.2)
 lower above higher (sent_data _ _ _ _ ∷ later) less rising = lower above higher later less rising
-lower above higher (sent_fields _ _ ∷ later) less rising = lower above higher later less rising
+lower above higher (sent_fields _ _ _ ∷ later) less rising = lower above higher later less rising
 lower above higher (sent_reset _ ∷ later) less rising = lower above higher later less rising
-lower above higher (forgave _ ∷ later) less rising = lower above higher later less rising
+lower above higher (passed _ ∷ later) less rising = lower above higher later less rising
 lower above higher (other ∷ later) less rising = lower above higher later less rising
 lower above higher (took _ ∷ later) less rising = lower above higher later less rising
 
@@ -280,12 +419,12 @@ numbers_rise old new (opened id ends ∷ later) (next, does, sound, life) =
     (does.3, does.2, lower _ _ later (grind only does) (numbers_rise next new later life))
 numbers_rise old new (sent_data a1 a2 a3 a4 ∷ later) (next, does, sound, life) =
     lower _ _ later (last_rises (sent_data a1 a2 a3 a4) old next does) (numbers_rise next new later life)
-numbers_rise old new (sent_fields a1 a2 ∷ later) (next, does, sound, life) =
-    lower _ _ later (last_rises (sent_fields a1 a2) old next does) (numbers_rise next new later life)
+numbers_rise old new (sent_fields a1 a2 a3 ∷ later) (next, does, sound, life) =
+    lower _ _ later (last_rises (sent_fields a1 a2 a3) old next does) (numbers_rise next new later life)
 numbers_rise old new (sent_reset a1 ∷ later) (next, does, sound, life) =
     lower _ _ later (last_rises (sent_reset a1) old next does) (numbers_rise next new later life)
-numbers_rise old new (forgave a1 ∷ later) (next, does, sound, life) =
-    lower _ _ later (last_rises (forgave a1) old next does) (numbers_rise next new later life)
+numbers_rise old new (passed a1 ∷ later) (next, does, sound, life) =
+    lower _ _ later (last_rises (passed a1) old next does) (numbers_rise next new later life)
 numbers_rise old new (other ∷ later) (next, does, sound, life) =
     lower _ _ later (last_rises (other) old next does) (numbers_rise next new later life)
 numbers_rise old new (took event ∷ later) (next, does, sound, life) =
@@ -348,9 +487,9 @@ one_settles (sent_data its a1 a2 a3) old new id does before = by_place (decide i
     by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Settled id new × (answers id (sent_data its a1 a2 a3) ≡ 0)
     by_place (inl same) = grind (does, before, same)
     by_place (inr differ) = grind (does, before, differ)
-one_settles (sent_fields its a1) old new id does before = by_place (decide id its)
+one_settles (sent_fields its a1 a2) old new id does before = by_place (decide id its)
   where
-    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Settled id new × (answers id (sent_fields its a1) ≡ 0)
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Settled id new × (answers id (sent_fields its a1 a2) ≡ 0)
     by_place (inl same) = grind (does, before, same)
     by_place (inr differ) = grind (does, before, differ)
 one_settles (sent_reset its) old new id does before = by_place (decide id its)
@@ -358,7 +497,7 @@ one_settles (sent_reset its) old new id does before = by_place (decide id its)
     by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Settled id new × (answers id (sent_reset its) ≡ 0)
     by_place (inl same) = grind (does, before, same)
     by_place (inr differ) = grind (does, before, differ)
-one_settles (forgave _) old new id does before = grind (does, before)
+one_settles (passed _) old new id does before = grind (does, before)
 one_settles (other) old new id does before = grind (does, before)
 
 pub answered_once : AnsweredOnce
@@ -427,9 +566,9 @@ one_waits (sent_data its a1 a2 a3) old new id does none before = by_place (decid
     by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Early id new × (bodies id (sent_data its a1 a2 a3) ≡ 0)
     by_place (inl same) = grind (does, none, before, same)
     by_place (inr differ) = grind (does, before, differ)
-one_waits (sent_fields its a1) old new id does none before = by_place (decide id its)
+one_waits (sent_fields its a1 a2) old new id does none before = by_place (decide id its)
   where
-    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Early id new × (bodies id (sent_fields its a1) ≡ 0)
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Early id new × (bodies id (sent_fields its a1 a2) ≡ 0)
     by_place (inl same) = grind (does, none, before, same)
     by_place (inr differ) = grind (does, before, differ)
 one_waits (sent_reset its) old new id does none before = by_place (decide id its)
@@ -437,7 +576,7 @@ one_waits (sent_reset its) old new id does none before = by_place (decide id its
     by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Early id new × (bodies id (sent_reset its) ≡ 0)
     by_place (inl same) = grind (does, none, before, same)
     by_place (inr differ) = grind (does, before, differ)
-one_waits (forgave _) old new id does none before = grind (does, before)
+one_waits (passed _) old new id does none before = grind (does, before)
 one_waits (other) old new id does none before = grind (does, before)
 
 all_wait : (old new : Connection) (id : ℕ) (life : List Done) → Life life old new → all (answers id) life ≡ 0 → Early id old
@@ -468,9 +607,9 @@ one_leaves (took (Leaving _ _)) old new does leaving = grind (does, leaving)
 one_leaves (took (Over _)) old new does leaving = grind (does, leaving)
 one_leaves (opened _ _) old new does leaving = grind (does, leaving)
 one_leaves (sent_data _ _ _ _) old new does leaving = grind (does, leaving)
-one_leaves (sent_fields _ _) old new does leaving = grind (does, leaving)
+one_leaves (sent_fields _ _ _) old new does leaving = grind (does, leaving)
 one_leaves (sent_reset _) old new does leaving = grind (does, leaving)
-one_leaves (forgave _) old new does leaving = grind (does, leaving)
+one_leaves (passed _) old new does leaving = grind (does, leaving)
 one_leaves (other) old new does leaving = grind (does, leaving)
 
 pub none_after_leaving : NoneAfterLeaving
@@ -544,9 +683,9 @@ one_pays (sent_data its a2 a3 a4) old new id left does owes = by_place (decide i
     by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (sent_data its a2 a3 a4) new
     by_place (inl same) = grind (does, owes, same)
     by_place (inr differ) = grind (does, owes, differ)
-one_pays (sent_fields its a2) old new id left does owes = by_place (decide id its)
+one_pays (sent_fields its a2 a3) old new id left does owes = by_place (decide id its)
   where
-    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (sent_fields its a2) new
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (sent_fields its a2 a3) new
     by_place (inl same) = grind (does, owes, same)
     by_place (inr differ) = grind (does, owes, differ)
 one_pays (sent_reset its) old new id left does owes = by_place (decide id its)
@@ -554,7 +693,7 @@ one_pays (sent_reset its) old new id left does owes = by_place (decide id its)
     by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (sent_reset its) new
     by_place (inl same) = grind (does, owes, same)
     by_place (inr differ) = grind (does, owes, differ)
-one_pays (forgave _) old new id left does owes = grind (does, owes)
+one_pays (passed _) old new id left does owes = grind (does, owes)
 one_pays (other) old new id left does owes = grind (does, owes)
 
 all_pay : (old new : Connection) (id left : ℕ) (life : List Done) → Life life old new → Owes id left old
@@ -567,3 +706,115 @@ all_pay old new id left (done ∷ later) (next, does, sound, life) owes =
 
 pub whole_body : WholeBody
 whole_body next new id size life answered due begun lives = all_pay next new id size life lives (begun, answered, inl due)
+
+-- ---- What a server sends
+
+-- It owes a response here, or not, or the stream is gone.
+abbrev Voice : (id : ℕ) → (due : Bool) → Connection → Type 0
+Voice id due it = (id ≤ it.streams.last) × ((owes_in it.streams id ≡ due) ⊎ (at it.streams.list id ≡ None))
+
+keeps_voice : (done : Done) (old new : Connection) (id : ℕ) (due : Bool) → Does done old new
+    → ((fields : List Field) (ends : Bool) → done ≡ sent_fields id fields ends → ⊥) → Voice id due old → Voice id due new
+unfolding at
+keeps_voice (took Wait) old new id due does isnt before = grind (does, before)
+keeps_voice (took Nothing) old new id due does isnt before = grind (does, before)
+keeps_voice (took (Start _ _)) old new id due does isnt before = grind (does, before)
+keeps_voice (took (Leaving _ _)) old new id due does isnt before = grind (does, before)
+keeps_voice (took (Over _)) old new id due does isnt before = grind (does, before)
+keeps_voice (passed _) old new id due does isnt before = grind (does, before)
+keeps_voice (other) old new id due does isnt before = grind (does, before)
+keeps_voice (took (Request its a1 a2)) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (took (Response its a1 a2)) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (took (Interim its a1)) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (took (Bytes its a1 a2)) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (took (Trailers its a1)) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (took (Gone its a1)) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (took (Room its a1)) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (opened its a1) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (sent_data its a1 a2 a3) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (sent_reset its) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = grind (does, before, same)
+    by_place (inr differ) = grind (does, before, differ)
+keeps_voice (sent_fields its a1 a2) old new id due does isnt before = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Voice id due new
+    by_place (inl same) = absurd (isnt a1 a2 (grind only same))
+    by_place (inr differ) = grind (does, before, differ)
+
+sent_last : (old new : Connection) (id : ℕ) (act : Act) → Sent id act old new → new.streams.last ≡ old.streams.last
+sent_last old new id act it = grind (it)
+
+speaks : (old new : Connection) (id : ℕ) (due : Bool) (life : List Done) → Life life old new → Voice id due old → Speaks id due life
+unfolding Life Speaks
+speaks old new id due [] life voice = tt
+speaks old new id due (took event ∷ after) (next, does, sound, life) voice =
+    speaks next new id due after life (keeps_voice (took event) old next id due does (λ fields_ ends_ is. absurd (grind only is)) voice)
+speaks old new id due (opened a1 a2 ∷ after) (next, does, sound, life) voice =
+    speaks next new id due after life (keeps_voice (opened a1 a2) old next id due does (λ fields_ ends_ is. absurd (grind only is)) voice)
+speaks old new id due (sent_reset a1 ∷ after) (next, does, sound, life) voice =
+    speaks next new id due after life (keeps_voice (sent_reset a1) old next id due does (λ fields_ ends_ is. absurd (grind only is)) voice)
+speaks old new id due (passed a1 ∷ after) (next, does, sound, life) voice =
+    speaks next new id due after life (keeps_voice (passed a1) old next id due does (λ fields_ ends_ is. absurd (grind only is)) voice)
+speaks old new id due (other ∷ after) (next, does, sound, life) voice =
+    speaks next new id due after life (keeps_voice (other) old next id due does (λ fields_ ends_ is. absurd (grind only is)) voice)
+speaks old new id due (sent_data its count bytes ends ∷ after) (next, does, sound, life) voice =
+    ( λ same. grind (does, voice, same)
+    , speaks next new id due after life (keeps_voice (sent_data its count bytes ends) old next id due does (λ fields_ ends_ is. absurd (grind only is)) voice) )
+speaks old new id due (sent_fields its fields ends ∷ after) (next, does, sound, life) voice =
+    by_place (λ still. speaks next new id still after life) (eqb id its) refl
+  where
+    by_place : ((still : Bool) → Voice id still next → Speaks id still after) → (here : Bool) → eqb id its ≡ here
+        → cond here ((still_due : Bool) × Allows due fields ends still_due × Speaks id still_due after) (Speaks id due after)
+    by_place on false is =
+        on due (keeps_voice (sent_fields its fields ends) old next id due does (λ fields_ ends_ same. absurd (grind (is, same))) voice)
+    by_place on true is = by_due due (grind (does, voice, is))
+      where
+        by_due : (now : Bool) → owes_in old.streams its ≡ now
+            → (still_due : Bool) × Allows now fields ends still_due × Speaks id still_due after
+        by_due true owed =
+            let (status, response, still, last) = subst (λ now. SaysWellIf now its fields ends next) owed does.2 in
+            (status.is_interim, (status, response, refl, last), on status.is_interim (grind (voice, is, sent_last old next its (Fields ends) does.0), inl (grind (still, is))))
+        by_due false owed =
+            let (plain, last, still) = subst (λ now. SaysWellIf now its fields ends next) owed does.2 in
+            (false, (plain, last, refl), on false (grind (voice, is, sent_last old next its (Fields ends) does.0), inl (grind (still, is))))
+
+pub speaks_well : SpeaksWell
+speaks_well old next new id fields ends life does lives = speaks next new id true life lives (grind (does), inl (grind (does)))

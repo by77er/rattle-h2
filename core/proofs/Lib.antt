@@ -18,6 +18,7 @@ pub mod MessageLaws
 pub mod Messages
 pub mod NumberLaws
 pub mod Numbers
+pub mod PatienceLaws
 pub mod PhaseLaws
 pub mod Rules
 pub mod SizeLaws

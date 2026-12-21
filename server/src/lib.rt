@@ -11,6 +11,7 @@
 
 mod boxes;
 pub mod client;
+pub mod clock;
 mod drive;
 mod lock;
 mod mailbox;
@@ -19,9 +20,11 @@ pub mod request;
 pub mod server;
 mod wakers;
 
+pub use clock::{Clock, Since};
 pub use drive::Error;
 pub use h2_core::fault;
 pub use h2_core::hpack::table::Field;
+pub use h2_core::patience::Patience;
 pub use rattle_transport::Transport;
 pub use request::{Body, BodyWriter, Request, Reset, Response};
 pub use server::{Control, Server};

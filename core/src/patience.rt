@@ -1,0 +1,74 @@
+//! How many streams may still end early.
+//!
+//! A peer that keeps opening streams and ending them makes work at no cost to itself, so each early end takes a point, and
+//! with none left the connection ends. A proxy puts many people on one connection, and some of them always leave, so points
+//! come back with time.
+
+ghost { from Rattle.h2_core.specs.Patience use Passed, SameRate };
+
+/// How many points there are at first, and how many milliseconds it takes until one comes back. A proxy may send a thousand
+/// requests before it has heard of the limit, and all but a hundred of them are refused.
+pub const MOST: u32 = 2_000;
+pub const EVERY: u32 = 10;
+
+#[derive(Drop)]
+pub struct Patience {
+    left: u32,
+    most: u32,
+    every: u32,
+    /// The time, in milliseconds, up to which points have come back.
+    since: u64,
+    ghost small: { (left ≤ most) × (0 < every) },
+}
+
+impl Patience {
+    /// At most this many points, with one coming back `every` so many milliseconds, but at least one.
+    pub fn new(most: u32, every: u32) -> Patience
+        ensures { (result.left ≡ most) × (result.most ≡ most) × (result.since ≡ 0) × (0 < every → result.every ≡ every) }
+    {
+        Patience { left: most, most, every: if every == 0 { 1 } else { every }, since: 0 }
+    }
+
+    pub fn usual() -> Patience
+        ensures { (result.left ≡ 2000) × (result.most ≡ 2000) × (result.since ≡ 0) × (result.every ≡ 10) }
+    {
+        Patience::new(MOST, EVERY)
+    }
+
+    /// Takes a point. It is false if there is none.
+    pub fn take(&mut self) -> bool
+        ensures {
+            elim result [ | true ↦ self.new.left + 1 ≡ self.old.left | false ↦ (self.old.left ≡ 0) × (self.new.left ≡ 0) ]
+        }
+        ensures rate { SameRate self.old self.new }
+    {
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        true
+    }
+
+    /// Gives one back.
+    pub fn give(&mut self)
+        ensures { (self.old.left ≤ self.new.left) × (self.new.left ≤ self.old.left + 1) }
+        ensures rate { SameRate self.old self.new }
+    {
+        if self.left < self.most {
+            self.left += 1;
+        }
+    }
+
+    /// It is this time now.
+    pub fn pass(&mut self, now: u64)
+        ensures { Passed now self.old self.new }
+    {
+        if now < self.since {
+            return;
+        }
+        let count = (now - self.since) / self.every as u64;
+        self.since += count * self.every as u64;
+        let room = self.most - self.left;
+        self.left = if count < room as u64 { self.left + count as u32 } else { self.most };
+    }
+}

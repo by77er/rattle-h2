@@ -1,11 +1,13 @@
 //! Moves the bytes of a connection, for a server or a client.
 
+use crate::clock::Clock;
 use crate::lock::Lock;
 use crate::mailbox::{State, Step};
 use crate::request::with;
 use rattle_transport::Transport;
 use h2_core::fault::{CANCEL, NO_ERROR};
 use h2_core::hpack::table::Field;
+use std::boxed::Box;
 use std::io;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -32,6 +34,7 @@ pub(crate) struct Arrived {
 
 pub(crate) struct Drive<T: Transport + Drop> {
     transport: T,
+    clock: Box<dyn Clock + Drop + Send>,
     pub(crate) state: Arc<Lock<State>>,
     input: Vec<u8>,
     /// How much of `input` has been taken.
@@ -47,9 +50,10 @@ pub(crate) struct Drive<T: Transport + Drop> {
 }
 
 impl<T: Transport + Drop> Drive<T> {
-    pub(crate) fn new(transport: T, state: State) -> Drive<T> {
+    pub(crate) fn new(transport: T, state: State, clock: Box<dyn Clock + Drop + Send>) -> Drive<T> {
         Drive {
             transport,
+            clock,
             state: Arc::new(Lock::new(state)),
             input: Vec::new(),
             used: 0,
@@ -94,7 +98,11 @@ impl<T: Transport + Drop> Drive<T> {
             }
             let state = &self.state;
             let input = &self.input[self.used..];
-            let (used, step) = with(state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.step(input, wakers) });
+            let now = self.clock.millis();
+            let (used, step) = with(state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } {
+                state.pass(now);
+                state.step(input, wakers)
+            });
             self.used += used;
             match step {
                 Step::Again => {}

@@ -22,6 +22,9 @@ The crate `h2_core` has the rules of the protocol. It does no input or output: b
 | In its whole life, a connection sends no more than 65,535 bytes of bodies and what the client has added. | Proved | `NeverSendsTooMuch` | |
 | No window goes over 2³¹ − 1, also when the settings change. | Proved | the invariant of `Connection` | |
 | What an event says about a stream is all that happened, and no other stream has changed. | Proved | `Says` | |
+| One bad message harms one stream: whatever the fields of a request are, and if there are too many of them, the connection goes on and every other stream is as it was. | Proved | `HarmsOne` in `Alone.antt` | That the block has an end within the limits below, and that it can be decoded; an error there ends the connection, since the table is lost (4.3) |
+| A response that the RFC doesn't allow isn't sent, whatever the program asks for: first interim responses, then one response, then its body, and trailers at the end. The program is told, and only that request ends. | Proved | `SpeaksWell` in `Histories.antt`, `SaysWell` | |
+| The last stream that a GOAWAY names never rises (6.8). | Proved | `GoodbyesNeverRise` in `BothEnds.antt` | |
 | What a program sends on a stream leaves the others as they are, and carries the stream's number. | Proved | `Sent`, `SentData`, `Split` | |
 | The body that a program reads is what came for its own request: all of it, in order, and once. | Proved | `Delivers`, `Reads` | |
 | Once the connection is over, no request waits for it, or can begin to. | Proved | `IsOver` | |
@@ -54,10 +57,12 @@ how often to try again is up to the program.
 
 | Attack | Limit | Status |
 | --- | --- | --- |
-| Rapid reset of a server | 200 streams may end early, and one more for each request that ends well or that the program forgives. Then the connection ends. | Proved: `EndsEarlyBounded` |
+| Rapid reset of a server | 2,000 streams may end early at once, one more for each request that ends well, and 100 more in each second. Then the connection ends. The program can choose other numbers, and the clock that counts the seconds (`Server::with_clock`). | Proved: `EndsEarlyBounded`; tested: `rapid_reset` |
+| Rapid reset of requests that take long | While the program holds 256 requests, the server refuses more, and a refused request is no work and costs nothing. So a short burst may pass, but one that goes on ends the connection: in 12 to 13 seconds for answers that take one second. | Tested: `rapid_reset_slow` |
+| Many visitors on one connection, as behind a proxy, of whom some always leave | No connection ends for that, however long it lives, as long as they stay under the limit above. | Proved: `SlowIsFree` |
 | Too many streams | 100 open at once; 256 requests that the program still holds | Proved: invariants of `Connection` and `Boxes` |
-| CONTINUATION flood | 64 frames and 64 KiB for one header block | Proved: invariant of `Pending` |
-| HPACK bomb | The sizes of a block's fields add up to 64 KiB at most, and the dynamic table to 4 KiB. | Proved: `StaysInBudget`, invariant of `Table` |
+| CONTINUATION flood | 64 frames and 256 KiB for one header block. More ends the connection. | Proved: invariant of `Pending` |
+| HPACK bomb | The sizes of a message's fields add up to 64 KiB at most. If it's more, only its own stream ends, but the block is still read, up to 256 KiB, since the table has to see it. The dynamic table has 4 KiB at most. | Proved: `StaysInBudget`, invariant of `Table` |
 | SETTINGS and PING floods | One frame adds at most 64 bytes of output (`Took 64`). While 64 KiB wait to be sent, no input is taken. | Proved: `Took`; the stop is the first line of `State::step` |
 | Bodies that the program doesn't read | 64 KiB for one request and 1 MiB for all of a connection, given back only as they are read | Proved: `held` in `State` and `Credit` |
 | Empty DATA frames | They take no memory. | Proved: a body is one run of bytes |
@@ -79,7 +84,7 @@ how often to try again is up to the program.
 - Rattle, its checker and its standard library, with what they rest on.
 - No axioms, no `unsafe`, and no clause that is skipped or only checked when it runs.
 - The specifications in `core/specs` and `server/specs` say what the RFCs say. They are there to be read. `tests/mutations.py`
-  breaks the code in 84 ways, and a proof refuses each.
+  breaks the code in 95 ways, and a proof refuses each.
 
 ## Not here
 
