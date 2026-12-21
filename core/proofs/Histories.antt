@@ -34,7 +34,7 @@ one_moves (took (Request _ _ _)) old new granted gone does before = grind (does,
 one_moves (took (Bytes _ _ _)) old new granted gone does before = grind (does, before)
 one_moves (took (Trailers _ _)) old new granted gone does before = grind (does, before)
 one_moves (took (Gone _ _)) old new granted gone does before = grind (does, before)
-one_moves (took (Start _)) old new granted gone does before = grind (does, before)
+one_moves (took (Start _ _)) old new granted gone does before = grind (does, before)
 one_moves (took (Over _)) old new granted gone does before = grind (does, before)
 one_moves (sent_data _ _ _ _) old new granted gone does before = grind (does, before)
 one_moves (sent_fields _ _) old new granted gone does before = grind (does, before)
@@ -68,7 +68,7 @@ one_tires (took (Request _ _ _)) old new does server = grind (does, server)
 one_tires (took (Bytes _ _ _)) old new does server = grind (does, server)
 one_tires (took (Trailers _ _)) old new does server = grind (does, server)
 one_tires (took (Gone _ _)) old new does server = grind (does, server)
-one_tires (took (Start _)) old new does server = grind (does, server)
+one_tires (took (Start _ _)) old new does server = grind (does, server)
 one_tires (took (Over _)) old new does server = grind (does, server)
 one_tires (sent_data _ _ _ _) old new does server = grind (does, server)
 one_tires (sent_fields _ _) old new does server = grind (does, server)
@@ -171,7 +171,7 @@ one_follows : (done : Done) (old new : Connection) (id : ℕ) → Sound old → 
     → Path (phase_in old.streams id) (phase_in new.streams id)
 one_follows (took Wait) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
 one_follows (took Nothing) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
-one_follows (took (Start _)) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
+one_follows (took (Start _ _)) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
 one_follows (took (Request at_ _ ends)) old new id sound does =
     only_one _ _ at_ id (one_edge _ _ (received (Fields ends) does.0.1.0)) does.0.1.1 does.0.1.2
 one_follows (took (Response at_ _ ends)) old new id sound does =
@@ -219,7 +219,7 @@ last_rises (took (Bytes _ _ _)) old new does = grind only does
 last_rises (took (Trailers _ _)) old new does = grind only does
 last_rises (took (Gone _ _)) old new does = grind only does
 last_rises (took (Room _ _)) old new does = grind only does
-last_rises (took (Start _)) old new does = grind only does
+last_rises (took (Start _ _)) old new does = grind only does
 last_rises (took (Leaving _ _)) old new does = grind only does
 last_rises (took (Over _)) old new does = grind only does
 last_rises (opened _ _) old new does = grind only does
@@ -302,7 +302,7 @@ one_settles (took (Room its a1)) old new id does before = by_place (decide id it
     by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Settled id new × (answers id (took (Room its a1)) ≡ 0)
     by_place (inl same) = grind (does, before, same)
     by_place (inr differ) = grind (does, before, differ)
-one_settles (took (Start _)) old new id does before = grind (does, before)
+one_settles (took (Start _ _)) old new id does before = grind (does, before)
 one_settles (took (Leaving _ _)) old new id does before = grind (does, before)
 one_settles (took (Over _)) old new id does before = grind (does, before)
 one_settles (opened its a1) old new id does before = by_place (decide id its)
@@ -381,7 +381,7 @@ one_waits (took (Room its a1)) old new id does none before = by_place (decide id
     by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Early id new × (bodies id (took (Room its a1)) ≡ 0)
     by_place (inl same) = grind (does, none, before, same)
     by_place (inr differ) = grind (does, before, differ)
-one_waits (took (Start _)) old new id does none before = grind (does, before)
+one_waits (took (Start _ _)) old new id does none before = grind (does, before)
 one_waits (took (Leaving _ _)) old new id does none before = grind (does, before)
 one_waits (took (Over _)) old new id does none before = grind (does, before)
 one_waits (opened its a1) old new id does none before = by_place (decide id its)

@@ -1,7 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.h2_core.crate.given use hpack-block-are_short-given, connection-impl-Connection-take_settings-given, connection-put_fields-given, hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, streams-impl-Streams-all_fit-given, streams-impl-Streams-cut-given, streams-impl-Streams-place-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
-from Rattle.h2_core.specs.Connections use Split, ends_flag
+from Rattle.h2_core.specs.Connections use Split, ends_flag, setting
 from Rattle.h2_core.specs.Bits use bits, low_bits
 from Rattle.h2_core.specs.Numbers use later_of, number_of
 from Rattle.h2_core.specs.Huffman use bytes_fed, coded, ones, start
@@ -106,7 +106,10 @@ streams-impl-Streams-cut = record {
 abbrev pub connection-impl-Connection-take_settings {𝓁} : connection-impl-Connection-take_settings-given {𝓁, _}
 connection-impl-Connection-take_settings = record {
   loop-entries = λ now.
-      (now.at ≤ length now.args.entries.now) × (now.limit ≤ 100) × (now.size ≤ 2147483647) × AllFit now.size now.args.self.old.streams.list;
+      (now.at ≤ length now.args.entries.now)
+      × (setting 3 now.limit (drop now.at now.args.entries.now) ≡ setting 3 now.args.self.old.limit now.args.entries.now)
+      × (setting 4 now.size (drop now.at now.args.entries.now) ≡ setting 4 now.args.self.old.start now.args.entries.now)
+      × (now.size ≤ 2147483647) × AllFit now.size now.args.self.old.streams.list;
   loop-entries-measure = λ now. length now.entries - now.at;
 }
 

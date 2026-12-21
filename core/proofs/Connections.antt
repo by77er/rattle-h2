@@ -6,6 +6,8 @@ from Rattle.h2_core.crate.needs {𝓁} use
     connection-impl-Connection-over-invariant_of-self-goal,
     connection-impl-Connection-step-returns-goal,
     connection-impl-Connection-abort-returns-goal,
+    connection-impl-Connection-take_settings-loop-entries-preserved-goal,
+    connection-impl-Connection-take_settings-returns-clause-settings-goal,
     connection-impl-Connection-take_answer-keep-requires-goal,
     connection-impl-Connection-take_answer-keep-2-requires-goal,
     connection-impl-Connection-take_answer-returns-then-is_interim-goal,
@@ -36,12 +38,13 @@ from Rattle.h2_core.crate.needs {𝓁} use
     hpack-block-are_short-loop-field-preserved-goal,
     hpack-block-are_short-returns-goal
 from Rattle.h2_core.crate.proofs.ConnectionLaws use
-    after_error, gone_on, is_there, not_idle_received, not_idle_sent, one_more, opens_on, opens_sent, receives_on, sends_on
+    after_error, gone_on, is_there, next_setting, no_more_settings, not_idle_received, not_idle_sent, one_more, opens_on, opens_sent, receives_on, sends_on
 from Rattle.h2_core.crate.proofs.Rules use lists
 from Rattle.h2_core.specs.Blocks use AreShort
 from Rattle.h2_core.specs.Connections use Split, whole
 from Rattle.h2_core.specs.Frames use head_bytes
 from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between
+from native.List use get_elem?-eq-get_or
 from std.List use take-append-drop, ◌++◌
 from std.Path use subst
 from RattleGenerated.Prelude use None, inr, ◌≡◌
@@ -213,3 +216,17 @@ connection-impl-Connection-open-returns known =
 pub connection-impl-Connection-consumed-returns-clause-waits : connection-impl-Connection-consumed-returns-clause-waits-goal
 connection-impl-Connection-consumed-returns-clause-waits known =
     grind (lists, is_there known.args.self.old.start known.args.self.old.streams.last known.args.stream known.args.self.old.streams.list)
+
+pub connection-impl-Connection-take_settings-loop-entries-preserved : connection-impl-Connection-take_settings-loop-entries-preserved-goal
+connection-impl-Connection-take_settings-loop-entries-preserved known =
+    let now = known.loop-entries in
+    let entries = known.args.entries.now in
+    ( grind (now.invariant)
+    , grind (now.invariant, next_setting 3 now.limit now.at entries, get_elem?-eq-get_or)
+    , grind (now.invariant, next_setting 4 now.size now.at entries, get_elem?-eq-get_or)
+    , grind (now.invariant), grind (now.invariant) )
+
+pub connection-impl-Connection-take_settings-returns-clause-settings : connection-impl-Connection-take_settings-returns-clause-settings-goal
+connection-impl-Connection-take_settings-returns-clause-settings known = λ event is.
+    let now = known.loop-entries in
+    grind (is, now.invariant, no_more_settings 3 now.limit now.at known.args.entries.now, no_more_settings 4 now.size now.at known.args.entries.now)

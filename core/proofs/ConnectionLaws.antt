@@ -1,17 +1,20 @@
 -- Steps of a connection, from what they do to one stream.
 from Rattle.h2_core.crate.proofs.PhaseLaws use follows_received, follows_sent
 from Rattle.h2_core.crate.proofs.StreamLaws use fits_at, live_at, none_above
-from Rattle.h2_core.specs.Connections use Ending, Split, Took, ends_flag, part
+from Rattle.h2_core.specs.Connections use Ending, Split, Took, ends_flag, part, setting
 from Rattle.h2_core.specs.Flow use room
 from Rattle.h2_core.specs.Phases use Receives, Sends, after_receiving, after_sending
 from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, IsLive, at, kept, phase_in, phase_or
 from Rattle.h2_core.types use
     Abort, Closed, Gone, Idle, Nothing, connection-Connection as Connection, connection-Event as Event,
     phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
-from RattleGenerated.Prelude use None, Ok, Option, Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
-from Rattle.h2_core.specs.Frames use head_bytes
-from native.List use length
-from std.List use List, ◌++◌
+from RattleGenerated.Prelude use None, Ok, Option, Some, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.h2_core.specs.Frames use head_bytes, word
+from Prim.Native.Nat use suc, zero
+from native.Bool use eqb
+from native.List use drop, get_or, length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use refl, subst, sym
 
 -- What is known of a stream that is there.
@@ -112,3 +115,38 @@ pub one_more : (id kind flags : ℕ) (first rest bytes : List ℕ) → length fi
     → Split id kind flags (first ++ rest)
       (head_bytes (record { length = 16384; kind = kind; flags = flags; stream = id }) ++ first ++ bytes)
 one_more id kind flags first rest bytes size later = part size later
+
+-- ---- Settings
+
+-- One more entry has been read.
+pub next_setting : (name was at_ : ℕ) (entries : List ℕ) → 6 ≤ length entries - at_
+    → setting name was (drop at_ entries)
+      ≡ setting name
+          (cond (eqb (get_or entries at_ 0 * 256 + get_or entries (at_ + 1) 0) name)
+            (word (get_or entries (at_ + 2) 0) (get_or entries (at_ + 3) 0) (get_or entries (at_ + 4) 0) (get_or entries (at_ + 5) 0))
+            was)
+          (drop (at_ + 6) entries)
+unfolding setting
+next_setting name was zero (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ later) enough = refl
+next_setting name was (suc at_) (_ ∷ later) enough = grind only (next_setting name was at_ later (grind only enough))
+next_setting name was zero [] enough = absurd (grind only enough)
+next_setting name was zero (_ ∷ []) enough = absurd (grind only enough)
+next_setting name was zero (_ ∷ _ ∷ []) enough = absurd (grind only enough)
+next_setting name was zero (_ ∷ _ ∷ _ ∷ []) enough = absurd (grind only enough)
+next_setting name was zero (_ ∷ _ ∷ _ ∷ _ ∷ []) enough = absurd (grind only enough)
+next_setting name was zero (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) enough = absurd (grind only enough)
+next_setting name was (suc at_) [] enough = absurd (grind only enough)
+
+-- What is left at the end isn't a whole entry.
+pub no_more_settings : (name was at_ : ℕ) (entries : List ℕ) → length entries - at_ < 6
+    → setting name was (drop at_ entries) ≡ was
+unfolding setting
+no_more_settings name was zero [] few = refl
+no_more_settings name was zero (_ ∷ []) few = refl
+no_more_settings name was zero (_ ∷ _ ∷ []) few = refl
+no_more_settings name was zero (_ ∷ _ ∷ _ ∷ []) few = refl
+no_more_settings name was zero (_ ∷ _ ∷ _ ∷ _ ∷ []) few = refl
+no_more_settings name was zero (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) few = refl
+no_more_settings name was zero (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) few = absurd (grind only few)
+no_more_settings name was (suc at_) [] few = refl
+no_more_settings name was (suc at_) (_ ∷ later) few = grind only (no_more_settings name was at_ later (grind only few))

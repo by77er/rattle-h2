@@ -5,11 +5,11 @@
 //! in [`Connection::take_output`].
 
 ghost { from Rattle.h2_core.specs.Blocks use AreShort, block_of };
-ghost { from Rattle.h2_core.specs.Connections use Ending, Opened, Quiet, SameWindow, Says, SentData, Sent, Split, Took, TookOr, energy, ends_flag, held };
+ghost { from Rattle.h2_core.specs.Connections use Ending, Opened, Quiet, SameWindow, Says, SentData, Sent, Split, Took, TookOr, energy, ends_flag, held, setting };
 ghost { from Rattle.h2_core.specs.Flow use room };
 ghost { from Rattle.h2_core.specs.Frames use head_bytes, word_bytes };
 ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, phase_in, waits_in };
-ghost { from Rattle.h2_core.types use Abort, Fields, Idle, Over, stream-Stream as Stream, Nothing };
+ghost { from Rattle.h2_core.types use Abort, Fields, Idle, Over, connection-Event as Event, stream-Stream as Stream, Nothing };
 ghost { from native.Bool use eqb };
 ghost { from std.Bool use cond };
 
@@ -78,7 +78,7 @@ pub enum Event {
     /// This much more may be sent on one stream, or on the connection if the stream is 0.
     Room { stream: u32, by: u32 },
     /// Every stream's window now starts with this size.
-    Start { size: u32 },
+    Start { size: u32, limit: u32 },
     /// The connection is over, with this code. The last output should still be sent.
     Over { code: u32 },
 }
@@ -114,7 +114,7 @@ pub struct Connection {
     /// The highest stream that there was no more room for in `forgotten`.
     horizon: u32,
     out: Vec<u8>,
-    ghost few: { (length streams.list ≤ 100) × (limit ≤ 100) × (patience ≤ 200) × (length forgotten ≤ 64) },
+    ghost few: { (length streams.list ≤ 100) × (patience ≤ 200) × (length forgotten ≤ 64) },
     ghost fit: { (start ≤ 2147483647) × AllFit start streams.list × (room 65535 window ≤ 2147483647) },
 }
 
@@ -507,6 +507,10 @@ impl Connection {
 
     fn take_settings(&mut self, entries: &[u8]) -> Result<Event, Fault>
         ensures { TookOr 9 result self.old self.new }
+        ensures settings {
+            (event : Event) → result ≡ Ok event
+            → (self.new.limit ≡ setting 3 self.old.limit entries.now) × (self.new.start ≡ setting 4 self.old.start entries.now)
+        }
     {
         let mut size = self.start;
         let mut limit = self.limit;
@@ -521,7 +525,7 @@ impl Connection {
                 return Err(Fault::OfConnection(PROTOCOL_ERROR));
             }
             if name == 3 {
-                limit = least(value, MOST_STREAMS as u32);
+                limit = value;
             }
             if name == 4 {
                 if value > crate::flow::MAX || !self.streams.all_fit(value) {
@@ -536,7 +540,7 @@ impl Connection {
         self.start = size;
         self.limit = limit;
         Head { length: 0, kind: 4, flags: 1, stream: 0 }.put(&mut self.out);
-        Ok(Event::Start { size })
+        Ok(Event::Start { size, limit })
     }
 
     /// Whether this side may have reset the stream itself.
@@ -608,12 +612,12 @@ impl Connection {
     /// Whether a client may send another request now.
     pub fn can_open(&self) -> bool
         ensures {
-            result ≡ true → (self.now.is_client ≡ true) × (length self.now.streams.list < self.now.limit)
+            result ≡ true → (self.now.is_client ≡ true) × (length self.now.streams.list < self.now.limit) × (length self.now.streams.list < 100)
             × (self.now.streams.last < 2147483646)
         }
     {
         self.is_client && !self.leaving && self.failed.is_none() && self.streams.len() < self.limit as usize
-            && self.streams.last() < 0x7fff_fffe
+            && self.streams.len() < MOST_STREAMS            && self.streams.last() < 0x7fff_fffe
     }
 
     /// Sends a request on a new stream, and gives its number. If it `ends`, it has no body. It gives none if the client

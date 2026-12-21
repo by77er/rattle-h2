@@ -1,5 +1,5 @@
 -- The whole life of a connection, as everything that was done with it.
-from Rattle.h2_core.specs.Connections use Opened, Sent, SentData, SameWindow, Took, energy
+from Rattle.h2_core.specs.Connections use Opened, Sent, SentData, SameSide, SameWindow, Took, energy
 from Rattle.h2_core.specs.Phases use Receives, Sends
 from Rattle.h2_core.specs.Streams use AllLive, Between, at, phase_in, waits_in
 from Rattle.h2_core.types use
@@ -33,10 +33,10 @@ Does (sent_fields id ends) old new = Sent id (Fields ends) old new × (new.windo
 Does (sent_reset id) old new = Sent id Abort old new × (new.window ≡ old.window)
 Does (opened id ends) old new = Opened id ends old new
 Does (forgave count) old new =
-    (new.streams ≡ old.streams) × (new.is_client ≡ old.is_client) × (new.window ≡ old.window) × (energy new ≤ energy old + count)
+    (new.streams ≡ old.streams) × SameSide old new × (new.window ≡ old.window) × (energy new ≤ energy old + count)
 Does other old new =
     ((id : ℕ) → phase_in new.streams id ≡ phase_in old.streams id) × (new.streams.last ≡ old.streams.last)
-    × ((id : ℕ) → waits_in new.streams id ≡ waits_in old.streams id) × (new.is_client ≡ old.is_client)
+    × ((id : ℕ) → waits_in new.streams id ≡ waits_in old.streams id) × SameSide old new
     × ((id : ℕ) → at old.streams.list id ≡ None → at new.streams.list id ≡ None) × (new.window ≡ old.window) × (energy new ≤ energy old)
 
 -- What holds of every connection between two calls.
