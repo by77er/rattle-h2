@@ -1,4 +1,5 @@
 pub mod Bits
+pub mod Blocks
 pub mod Flow
 pub mod Frames
 pub mod Huffman

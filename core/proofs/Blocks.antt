@@ -1,0 +1,68 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Blocks {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc
+from Rattle.h2_core.crate.needs {𝓁} use
+    hpack-block-put-loop-field-init-goal, hpack-block-put-loop-field-preserved-goal, hpack-block-put-put-2-requires-goal,
+    hpack-block-put-put-requires-goal, hpack-block-put-returns-goal, hpack-block-read-loop-bytes-init-goal,
+    hpack-block-read-loop-bytes-preserved-goal, hpack-block-read-loop-bytes-smaller-goal, hpack-block-read-returns-goal,
+    hpack-block-read-returns-else-read_piece-goal, hpack-block-read-returns-then-len-gt0-goal,
+    hpack-block-read-returns-then-not-fits-goal
+from Rattle.h2_core.crate.proofs.BlockLaws use piece_shrinks, same_block
+from Rattle.h2_core.crate.proofs.Rules use lists
+from Rattle.h2_core.specs.Blocks use AreShort, block, lines_of
+from native.List use length
+
+pub hpack-block-read-loop-bytes-init : hpack-block-read-loop-bytes-init-goal
+hpack-block-read-loop-bytes-init known =
+    (grind (lists), λ left enough. grind (lists, same_block left (length known.args.bytes.now)))
+
+pub hpack-block-read-loop-bytes-smaller : hpack-block-read-loop-bytes-smaller-goal
+hpack-block-read-loop-bytes-smaller known =
+    grind (lists, piece_shrinks known.loop-bytes.table.fields known.loop-bytes.bytes.now)
+
+pub hpack-block-read-returns-else-read_piece : hpack-block-read-returns-else-read_piece-goal
+unfolding block
+hpack-block-read-returns-else-read_piece known =
+    grind (lists, known.loop-bytes.invariant.1 (suc (length known.loop-bytes.bytes.now)))
+
+pub hpack-block-read-returns-then-not-fits : hpack-block-read-returns-then-not-fits-goal
+unfolding block
+hpack-block-read-returns-then-not-fits known =
+    grind (lists, known.loop-bytes.invariant.1 (suc (length known.loop-bytes.bytes.now)))
+
+pub hpack-block-read-returns-then-len-gt0 : hpack-block-read-returns-then-len-gt0-goal
+unfolding block
+hpack-block-read-returns-then-len-gt0 known =
+    grind (lists, known.loop-bytes.invariant.1 (suc (length known.loop-bytes.bytes.now)))
+
+pub hpack-block-read-returns : hpack-block-read-returns-goal
+unfolding block
+hpack-block-read-returns known =
+    grind (lists, known.loop-bytes.invariant.1 (suc (length known.loop-bytes.bytes.now)))
+
+pub hpack-block-read-loop-bytes-preserved : hpack-block-read-loop-bytes-preserved-goal
+unfolding block
+hpack-block-read-loop-bytes-preserved known =
+    (grind (lists), λ left enough.
+      grind (lists, same_block left (length known.loop-bytes.bytes.now),
+        known.loop-bytes.invariant.1 (suc (length known.loop-bytes.bytes.now)),
+        piece_shrinks known.loop-bytes.table.fields known.loop-bytes.bytes.now))
+
+pub hpack-block-put-loop-field-init : hpack-block-put-loop-field-init-goal
+hpack-block-put-loop-field-init known = grind (lists)
+
+pub hpack-block-put-put-requires : hpack-block-put-put-requires-goal
+unfolding AreShort
+hpack-block-put-put-requires known = grind (lists)
+
+pub hpack-block-put-put-2-requires : hpack-block-put-put-2-requires-goal
+unfolding AreShort
+hpack-block-put-put-2-requires known = grind (lists)
+
+pub hpack-block-put-loop-field-preserved : hpack-block-put-loop-field-preserved-goal
+unfolding AreShort lines_of
+hpack-block-put-loop-field-preserved known = grind (lists)
+
+pub hpack-block-put-returns : hpack-block-put-returns-goal
+unfolding lines_of
+hpack-block-put-returns known = grind (lists)

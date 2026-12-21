@@ -1,0 +1,43 @@
+from Prim.Native.Nat use suc, zero
+from Rattle.h2_core.crate.proofs.Rules use lists
+from Rattle.h2_core.specs.Blocks use block, go_on, named, piece
+from Rattle.h2_core.specs.Huffman use decoded
+from Rattle.h2_core.specs.Numbers use later_octets, number
+from Rattle.h2_core.specs.Strings use string
+from Rattle.h2_core.specs.Tables use found
+from Rattle.h2_core.types use Line, Resize, hpack-block-Piece as Piece, hpack-table-Field as Field
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use drop, length
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+later_shrinks : (left : ℕ) (bytes : List ℕ) (value : ℕ) (rest : List ℕ)
+    → later_octets left bytes ≡ Some (value, rest) → length rest < length bytes
+unfolding later_octets
+later_shrinks zero bytes value rest is = grind only is
+later_shrinks (suc left) bytes value rest is = grind (lists, later_shrinks left (drop 1 bytes))
+
+number_shrinks : (mask : ℕ) (bytes : List ℕ) (value : ℕ) (rest : List ℕ)
+    → number mask bytes ≡ Some (value, rest) → length rest < length bytes
+number_shrinks mask bytes value rest is = grind (lists, later_shrinks 4 (drop 1 bytes))
+
+string_shrinks : (bytes text rest : List ℕ) → string bytes ≡ Some (text, rest) → length rest < length bytes
+string_shrinks bytes text rest is = grind (lists, number_shrinks 127 bytes)
+
+named_shrinks : (table : List Field) (index : ℕ) (bytes text rest : List ℕ)
+    → named table index bytes ≡ Some (text, rest) → length rest ≤ length bytes
+named_shrinks table index bytes text rest is = grind (lists, string_shrinks bytes text rest)
+
+pub piece_shrinks : (table : List Field) (bytes : List ℕ) (it : Piece) (rest : List ℕ)
+    → piece table bytes ≡ Some (it, rest) → length rest < length bytes
+piece_shrinks table bytes it rest is = grind (lists, number_shrinks, named_shrinks, string_shrinks)
+
+pub same_block : (left more : ℕ) (fields table : List Field) (limit budget : ℕ) (bytes : List ℕ)
+    → length bytes ≤ left → length bytes ≤ more
+    → block left fields table limit budget bytes ≡ block more fields table limit budget bytes
+unfolding block
+same_block zero zero fields table limit budget bytes a b = refl
+same_block zero (suc more) fields table limit budget bytes a b = grind
+same_block (suc left) zero fields table limit budget bytes a b = grind
+same_block (suc left) (suc more) fields table limit budget bytes a b =
+    grind (same_block left more, piece_shrinks table bytes)

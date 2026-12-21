@@ -1,0 +1,85 @@
+-- Header blocks (RFC 7541, 3 and 6).
+from Prim.Native.Nat use suc, zero
+from Rattle.h2_core.specs.Numbers use number
+from Rattle.h2_core.specs.Strings use string, string_of
+from Rattle.h2_core.specs.Tables use added, evicted, found, size_of
+from Rattle.h2_core.types use
+    Line, OfConnection, Resize, fault-Fault as Fault, hpack-block-Piece as Piece, hpack-table-Field as Field
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌-◌, ◌<◌, ⊤
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Reads something, and then something else after it.
+abbrev pub then_read : {A B : Type 0} → Option (A × List ℕ) → (A → List ℕ → Option (B × List ℕ)) → Option (B × List ℕ)
+then_read (Some (it, rest)) next = next it rest
+then_read None _ = None
+
+abbrev pub name_of : Option Field → List ℕ → Option (List ℕ × List ℕ)
+name_of (Some field) rest = Some (field.name, rest)
+name_of None _ = None
+
+abbrev pub named : (table : List Field) (index : ℕ) → List ℕ → Option (List ℕ × List ℕ)
+named table index bytes = cond (eqb index 0) (string bytes) (name_of (found table index) bytes)
+
+-- 6.2: with incremental indexing, or without it. A field that is never to be indexed is read like one without.
+abbrev pub literal : (table : List Field) (mask : ℕ) (is_kept : Bool) → List ℕ → Option (Piece × List ℕ)
+literal table mask is_kept bytes =
+    then_read (number mask bytes) λ index rest.
+      then_read (named table index rest) λ name rest.
+        then_read (string rest) λ value rest.
+          Some (Line (record { name = name; value = value }) is_kept, rest)
+
+abbrev pub line_of : Option Field → List ℕ → Option (Piece × List ℕ)
+line_of (Some field) rest = Some (Line field false, rest)
+line_of None _ = None
+
+-- 6: what the first bits say.
+abbrev pub piece : (table : List Field) → List ℕ → Option (Piece × List ℕ)
+piece table bytes =
+    let first = get_or bytes 0 0 in
+    cond (leb 128 first) (then_read (number 127 bytes) λ index rest. line_of (found table index) rest)
+      (cond (leb 64 first) (literal table 63 true bytes)
+        (cond (leb 32 first) (then_read (number 31 bytes) λ limit rest. Some (Resize limit, rest))
+          (literal table 15 false bytes)))
+
+-- The fields, and the dynamic table and its limit after them.
+abbrev pub Outcome : Type 0
+Outcome = Result (List Field × List Field × ℕ) Fault
+
+-- `left` is only there for the recursion to end: a block has at most as many pieces as bytes.
+--
+-- Sizes of the table may only be at the start (4.2) and not be more than 4096, the default of
+-- SETTINGS_HEADER_TABLE_SIZE. The sizes of all fields may add up to `budget`.
+abbrev pub go_on : (again : (fields table : List Field) (limit budget : ℕ) → List ℕ → Outcome)
+    → (fields table : List Field) (limit budget : ℕ) → Option (Piece × List ℕ) → Outcome
+go_on again fields table limit budget None = Err (OfConnection 9)
+go_on again fields table limit budget (Some (Line field is_kept, rest)) =
+    cond (leb (size_of field) budget)
+      (again (fields ++ [ field ]) (cond is_kept (added limit field table) table) limit (budget - size_of field) rest)
+      (Err (OfConnection 11))
+go_on again fields table limit budget (Some (Resize size, rest)) =
+    cond (leb size 4096 && eqb (length fields) 0) (again fields (evicted size table) size budget rest)
+      (Err (OfConnection 9))
+
+unfoldable pub block : (left : ℕ) (fields table : List Field) (limit budget : ℕ) → List ℕ → Outcome
+block zero fields table limit budget bytes =
+    cond (eqb (length bytes) 0) (Ok (fields, table, limit)) (Err (OfConnection 9))
+block (suc left) fields table limit budget bytes =
+    cond (eqb (length bytes) 0) (Ok (fields, table, limit))
+      (go_on (block left) fields table limit budget (piece table bytes))
+
+-- ---- Writing one: an update of the table's size to 0, and then literals without indexing, with names of their own
+
+unfoldable pub lines_of : List Field → List ℕ
+lines_of [] = []
+lines_of (field ∷ later) = (0 ∷ string_of field.name ++ string_of field.value) ++ lines_of later
+
+abbrev pub block_of : List Field → List ℕ
+block_of fields = 32 ∷ lines_of fields
+
+-- Names and values that aren't too long to be read again.
+unfoldable pub AreShort : List Field → Type 0
+AreShort [] = ⊤
+AreShort (field ∷ later) = (length field.name < 268435456) × (length field.value < 268435456) × AreShort later

@@ -1,0 +1,126 @@
+//! Header blocks (RFC 7541, 3 and 6).
+
+ghost { from Rattle.h2_core.specs.Blocks use AreShort, block, block_of, lines_of, literal, named, piece };
+ghost { from Rattle.h2_core.specs.Numbers use same_rest };
+
+use super::table::{Field, Table};
+use super::{number, text};
+use crate::fault::{COMPRESSION_ERROR, ENHANCE_YOUR_CALM, Fault};
+use std::vec::Vec;
+
+/// What a header block is made of.
+#[derive(Drop)]
+pub enum Piece {
+    /// A field, and whether it also goes into the dynamic table.
+    Line(Field, bool),
+    /// A new size limit for the dynamic table (6.3).
+    Resize(u32),
+}
+
+/// The name in a literal field: that of an entry in a table, or a string of its own if the index is 0.
+fn read_name<'a>(table: &Table, index: u32, bytes: &'a [u8]) -> Option<(Vec<u8>, &'a [u8])>
+    ensures { same_rest result (named table.now.fields index bytes.now) }
+{
+    if index == 0 {
+        text::read(bytes)
+    } else {
+        match table.find(index) {
+            Some(field) => Some((field.name, bytes)),
+            None => None,
+        }
+    }
+}
+
+/// A literal field (6.2), whose index has this prefix.
+fn read_literal<'a>(table: &Table, mask: u8, is_kept: bool, bytes: &'a [u8]) -> Option<(Piece, &'a [u8])>
+    requires { (mask ≡ 15) ⊎ (mask ≡ 63) }
+    ensures { same_rest result (literal table.now.fields mask is_kept bytes.now) }
+{
+    match number::read(bytes, mask) {
+        Some((index, rest)) => match read_name(table, index, rest) {
+            Some((name, rest)) => match text::read(rest) {
+                Some((value, rest)) => Some((Piece::Line(Field { name, value }, is_kept), rest)),
+                None => None,
+            },
+            None => None,
+        },
+        None => None,
+    }
+}
+
+fn read_piece<'a>(table: &Table, bytes: &'a [u8]) -> Option<(Piece, &'a [u8])>
+    ensures { same_rest result (piece table.now.fields bytes.now) }
+{
+    if bytes.len() == 0 {
+        None
+    } else if bytes[0] >= 128 {
+        match number::read(bytes, 127) {
+            Some((index, rest)) => match table.find(index) {
+                Some(field) => Some((Piece::Line(field, false), rest)),
+                None => None,
+            },
+            None => None,
+        }
+    } else if bytes[0] >= 64 {
+        read_literal(table, 63, true, bytes)
+    } else if bytes[0] >= 32 {
+        match number::read(bytes, 31) {
+            Some((limit, rest)) => Some((Piece::Resize(limit), rest)),
+            None => None,
+        }
+    } else {
+        read_literal(table, 15, false, bytes)
+    }
+}
+
+/// The fields of a block, whose sizes may add up to `budget`. After an error the connection has to end, since the table
+/// may differ from the peer's.
+pub fn read(table: &mut Table, bytes: &[u8], budget: u32) -> Result<Vec<Field>, Fault>
+    ensures {
+        block (length bytes.now) [] table.old.fields table.old.limit budget bytes.now
+        ≡ elim result [ Ok fields ↦ Ok (fields, table.new.fields, table.new.limit) | Err fault ↦ Err fault ]
+    }
+{
+    let mut fields = Vec::new();
+    let mut budget = budget as usize;
+    let mut bytes = bytes;
+    while bytes.len() > 0 {
+        let Some((piece, rest)) = read_piece(table, bytes) else {
+            return Err(Fault::OfConnection(COMPRESSION_ERROR));
+        };
+        bytes = rest;
+        match piece {
+            Piece::Line(field, is_kept) => {
+                if !field.fits(budget) {
+                    return Err(Fault::OfConnection(ENHANCE_YOUR_CALM));
+                }
+                budget -= field.size();
+                if is_kept {
+                    table.add(field.clone());
+                }
+                fields.push(field);
+            }
+            Piece::Resize(limit) => {
+                if limit > 4096 || fields.len() > 0 {
+                    return Err(Fault::OfConnection(COMPRESSION_ERROR));
+                }
+                table.resize(limit);
+            }
+        }
+    }
+    Ok(fields)
+}
+
+/// Adds a block with these fields. It empties the peer's dynamic table and never puts anything there, so this side has
+/// no table to keep, and nothing that a field says can show in the size of another block.
+pub fn put(out: &mut Vec<u8>, fields: &[Field])
+    requires { AreShort fields.now }
+    ensures { out.new ≡ out.old ++ block_of fields.now }
+{
+    out.push(32);
+    for field in fields {
+        out.push(0);
+        text::put(out, &field.name);
+        text::put(out, &field.value);
+    }
+}

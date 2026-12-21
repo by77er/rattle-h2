@@ -1,15 +1,16 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.h2_core.crate.given use hpack-number-put-given, hpack-table-impl-Table-evict-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
+from Rattle.h2_core.crate.given use hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
 from Rattle.h2_core.specs.Bits use bits, low_bits
 from Rattle.h2_core.specs.Numbers use later_of, number_of
 from Rattle.h2_core.specs.Huffman use bytes_fed, coded, ones, start
+from Rattle.h2_core.specs.Blocks use AreShort, block, block_of, lines_of
 from Rattle.h2_core.specs.Tables use all_sizes, evicted
 from RattleGenerated.Prelude use Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bool use eqb
 from native.List use length
 from std.Bool use cond
-from std.List use ◌++◌
+from std.List use [], ◌++◌
 
 abbrev pub huffman-decode {𝓁} : huffman-decode-given {𝓁, _}
 huffman-decode = record {
@@ -54,4 +55,23 @@ hpack-table-impl-Table-evict = record {
       (now.self.old.size ≡ all_sizes now.self.old.fields) × (now.self.old.size ≤ now.self.old.limit)
       × (evicted now.room now.self.old.fields ≡ evicted now.room now.args.self.old.fields);
   loop-self-measure = λ now. length now.self.fields;
+}
+
+abbrev pub hpack-block-read {𝓁} : hpack-block-read-given {𝓁, _}
+hpack-block-read = record {
+  -- What the rest of the block gives from here is what the whole block gives.
+  loop-bytes = λ now.
+      (now.budget < 4294967296)
+      × ((left : ℕ) → length now.bytes.now ≤ left
+        → block left now.fields now.table.old.fields now.table.old.limit now.budget now.bytes.now
+          ≡ block (length now.args.bytes.now) [] now.args.table.old.fields now.args.table.old.limit now.args.budget
+              now.args.bytes.now);
+  loop-bytes-measure = λ now. length now.bytes;
+}
+
+abbrev pub hpack-block-put {𝓁} : hpack-block-put-given {𝓁, _}
+hpack-block-put = record {
+  loop-field = λ now.
+      (now.out.old ++ lines_of now.field-iterator ≡ now.args.out.old ++ block_of now.args.fields.now)
+      × AreShort now.field-iterator;
 }
