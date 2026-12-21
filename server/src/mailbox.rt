@@ -1,12 +1,12 @@
 //! What a connection shares with the requests that are being answered.
 
 ghost { from Rattle.h2_core.specs.Connections use Sent, SentData, Took, carried, held };
-ghost { from Rattle.h2_core.specs.Streams use phase_in };
-ghost { from Rattle.h2_core.types use Bytes, Fields, Request, connection-Connection as Connection, connection-Event as Event, hpack-table-Field as Field };
-ghost { from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox, Count };
+ghost { from Rattle.h2_core.specs.Streams use at };
+ghost { from Rattle.h2_core.types use Bytes, Fields, Over, Request, connection-Connection as Connection, connection-Event as Event, hpack-table-Field as Field };
+ghost { from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox, Count, Done, Later };
 ghost { from std.List use List };
-ghost { from Rattle.rattle_h2.specs.Boxes use box_at, kept };
-ghost { from Rattle.rattle_h2.specs.States use Delivers, OnlyBox, Reads };
+ghost { from Rattle.rattle_h2.specs.Boxes use AllOver, box_at, kept };
+ghost { from Rattle.rattle_h2.specs.States use Delivers, IsOver, OnlyBox, Reads };
 ghost { from native.Bool use eqb };
 
 use crate::boxes::{self, Boxes, Mailbox};
@@ -46,7 +46,8 @@ pub(crate) enum Step {
     Full,
     Again,
     Request { stream: u32, fields: Vec<Field>, ends: bool },
-    Over { code: u32 },
+    /// The connection is over.
+    Done { code: u32 },
 }
 
 /// What a request's program gets when it asks for more of the body.
@@ -96,6 +97,7 @@ impl State {
     #[never_panics]
     pub(crate) fn step(&mut self, input: &[u8], wakers: &mut Wakers) -> (usize, Step)
         ensures { result.0 ≤ length input.now }
+        ensures over { (code : ℕ) → result.1 ≡ Done code → IsOver self.new }
         ensures delivers {
             (self.new.boxes ≡ self.old.boxes)
             ⊎ ((event : Event) × (middle : Connection) × Took 64 event self.old.core middle
@@ -115,6 +117,10 @@ impl State {
     fn deliver(&mut self, event: Event, wakers: &mut Wakers) -> Step
         requires { kept self.old.boxes.list + carried event ≤ held self.old.core.credit }
         ensures { Delivers event self.old.boxes.list self.new.boxes.list }
+        ensures over {
+            (code : ℕ) → result ≡ Done code
+            → (event ≡ Over code) × (self.new.core ≡ self.old.core) × AllOver self.new.boxes.list
+        }
     {
         match event {
             Event::Wait => Step::Wait,
@@ -147,7 +153,7 @@ impl State {
             }
             Event::Over { code } => {
                 self.boxes.end(code, wakers);
-                Step::Over { code }
+                Step::Done { code }
             }
         }
     }
@@ -156,6 +162,7 @@ impl State {
     #[never_panics]
     fn begin(&mut self, stream: u32, fields: Vec<Field>, ends: bool) -> Step
         ensures { Delivers (Request stream fields ends) self.old.boxes.list self.new.boxes.list }
+        ensures goes_on { (code : ℕ) → result ≡ Done code → ⊥ }
     {
         if self.boxes.len() >= boxes::MOST || self.boxes.has(stream) {
             self.core.reset(stream, REFUSED_STREAM);
@@ -199,7 +206,10 @@ impl State {
     /// The connection is over, and so is every request.
     #[total]
     #[never_panics]
-    pub(crate) fn end(&mut self, code: u32, wakers: &mut Wakers) {
+    pub(crate) fn end(&mut self, code: u32, wakers: &mut Wakers)
+        ensures { IsOver self.new }
+    {
+        self.core.close(code);
         self.boxes.end(code, wakers);
     }
 
@@ -330,6 +340,7 @@ impl State {
               × SentData stream count data.now (ends && eqb count (length data.now)) self.old.core self.new.core)
         }
         ensures boxes { OnlyBox stream self.old.boxes.list self.new.boxes.list }
+        ensures waits { result ≡ Later → at self.new.core.streams.list stream ≡ None → ⊥ }
     {
         if self.core.output_len() < MOST_OUTPUT {
             match self.core.send_data(stream, data, ends) {

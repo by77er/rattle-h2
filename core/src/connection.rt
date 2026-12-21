@@ -8,7 +8,7 @@ ghost { from Rattle.h2_core.specs.Connections use Ending, Quiet, SameWindow, Say
 ghost { from Rattle.h2_core.specs.Flow use room };
 ghost { from Rattle.h2_core.specs.Frames use head_bytes, word_bytes };
 ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, phase_in };
-ghost { from Rattle.h2_core.types use Abort, Fields, Idle, stream-Stream as Stream, Nothing };
+ghost { from Rattle.h2_core.types use Abort, Fields, Idle, Over, stream-Stream as Stream, Nothing };
 ghost { from native.Bool use eqb };
 ghost { from std.Bool use cond };
 
@@ -185,6 +185,16 @@ impl Connection {
     {
         self.streams.clear();
         Event::Over { code }
+    }
+
+    /// The transport is gone, so nothing more can be sent or come.
+    pub fn close(&mut self, code: u32)
+        ensures { Took 0 (Over code) self.old self.new }
+    {
+        if self.failed.is_none() {
+            self.failed = Some(code);
+        }
+        self.streams.clear();
     }
 
     /// Ends the connection by an error (5.4.1).
@@ -521,7 +531,8 @@ impl Connection {
         ensures {
             elim result [
                 | Some count ↦
-                    ((count ≡ 0) × ((ends && eqb count (length data.now)) ≡ false) × (self.new ≡ self.old))
+                    ((count ≡ 0) × ((ends && eqb count (length data.now)) ≡ false) × (self.new ≡ self.old)
+                      × ((at self.old.streams.list stream ≡ None) → ⊥))
                     ⊎ (((0 < count) ⊎ ((ends && eqb count (length data.now)) ≡ true))
                       × SentData stream count data.now (ends && eqb count (length data.now)) self.old self.new)
                 | None ↦ self.new ≡ self.old

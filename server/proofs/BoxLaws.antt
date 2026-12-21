@@ -1,6 +1,6 @@
 -- The requests, as a list and as what is there for each stream.
 from Prim.Native.Nat use suc, zero
-from Rattle.rattle_h2.specs.Boxes use Distinct, SameBut, box_at, kept
+from Rattle.rattle_h2.specs.Boxes use AllOver, Distinct, SameBut, box_at, kept
 from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox
 from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
 from native.Bool use eqb
@@ -95,3 +95,22 @@ added_kept (_ ∷ list) one = grind (added_kept list one)
 pub same_but : (old next new : Option Mailbox) → SameBut old next → SameBut next new → SameBut old new
 same_but None next new first second = grind (first, second)
 same_but (Some old) next new first second = grind (first, second)
+
+-- Telling the next one.
+pub one_more_over : (list : List Mailbox) (place : ℕ) (one : Mailbox) → place < length list → (one.reset ≡ None → ⊥)
+    → AllOver (take place list) → AllOver (take (place + 1) (set list place one))
+unfolding AllOver
+one_more_over [] place one inside over so_far = grind (inside)
+one_more_over (_ ∷ list) zero one inside over so_far = grind (over)
+one_more_over (_ ∷ list) (suc place) one inside over so_far =
+    grind (one_more_over list place one (grind (inside)) over so_far.1, so_far)
+
+pub over_at : (list : List Mailbox) (id : ℕ) (one : Mailbox) → AllOver list → box_at list id ≡ Some one → one.reset ≡ None → ⊥
+unfolding AllOver box_at
+over_at [] id one over is = absurd (grind only is)
+over_at (first ∷ list) id one over is = grind (over_at list id one over.1, over, is)
+
+pub take_all : (list : List Mailbox) (count : ℕ) → length list ≤ count → take count list ≡ list
+take_all [] count all = grind
+take_all (_ ∷ list) zero all = absurd (grind only all)
+take_all (_ ∷ list) (suc count) all = grind (take_all list count (grind only all))

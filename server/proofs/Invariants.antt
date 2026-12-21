@@ -4,11 +4,11 @@ from Rattle.rattle_h2.crate.given use
     request-impl-Writer-bytes-given, server-impl-Server-T-poll-given,
     boxes-impl-Boxes-end-given, boxes-impl-Boxes-has-given, boxes-impl-Boxes-take-given,
     boxes-impl-Boxes-wake_writers-given
-from Rattle.rattle_h2.specs.Boxes use SameBut, box_at, kept
+from Rattle.rattle_h2.specs.Boxes use AllOver, SameBut, box_at, kept
 from Rattle.rattle_h2.crate.contracts use server-impl-Server-T-poll-contract
 from Rattle.std.contracts use sync-keyed_mutex-KeyedMutex-read-Hidden
 from RattleGenerated.Prelude use ℕ, ◌-◌, ◌≡◌, ◌≤◌
-from native.List use drop, length
+from native.List use drop, length, take
 
 abbrev pub boxes-impl-Boxes-has {𝓁} : boxes-impl-Boxes-has-given {𝓁, _}
 boxes-impl-Boxes-has = record {
@@ -36,7 +36,9 @@ boxes-impl-Boxes-wake_writers = record {
 
 abbrev pub boxes-impl-Boxes-end {𝓁} : boxes-impl-Boxes-end-given {𝓁, _}
 boxes-impl-Boxes-end = record {
-  loop-place = λ now. (kept now.self.old.list ≡ kept now.args.self.old.list) × (now.place ≤ length now.self.old.list);
+  loop-place = λ now.
+      (kept now.self.old.list ≡ kept now.args.self.old.list) × (now.place ≤ length now.self.old.list)
+      × AllOver (take now.place now.self.old.list);
   loop-place-measure = λ now. length now.self.list - now.place;
 }
 

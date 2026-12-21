@@ -19,14 +19,15 @@ from Rattle.rattle_h2.crate.needs {𝓁} use
     boxes-impl-Boxes-wake_writer_at-invariant_of-self-goal,
     boxes-impl-Boxes-wake_writer_at-returns-clause-kept-goal,
     boxes-impl-Boxes-end_at-invariant_of-self-goal,
-    boxes-impl-Boxes-end_at-returns-clause-kept-goal,
+    boxes-impl-Boxes-end-loop-place-init-goal, boxes-impl-Boxes-end-returns-goal, boxes-impl-Boxes-end_at-returns-clause-kept-goal,
+    boxes-impl-Boxes-end_at-returns-clause-over-goal,
     boxes-impl-Boxes-wake_writer_at-returns-goal,
     mailbox-impl-State-new-invariant_of-result-goal
 from Rattle.rattle_h2.crate.proofs.BoxLaws use
-    added_at, added_distinct, added_kept, at_its_place, one_dropped, put_at, put_distinct, put_kept, without_at,
+    added_at, added_distinct, added_kept, at_its_place, one_dropped, one_more_over, put_at, put_distinct, put_kept, take_all, without_at,
     without_distinct, without_kept
 from Rattle.rattle_h2.crate.proofs.Rules use lists
-from Rattle.rattle_h2.specs.Boxes use Distinct, box_at, kept
+from Rattle.rattle_h2.specs.Boxes use AllOver, Distinct, box_at, kept
 
 pub boxes-impl-Boxes-new-invariant_of-result : boxes-impl-Boxes-new-invariant_of-result-goal
 unfolding Distinct
@@ -118,3 +119,14 @@ pub mailbox-impl-State-new-invariant_of-result : mailbox-impl-State-new-invarian
 unfolding kept
 mailbox-impl-State-new-invariant_of-result known =
     grind (lists)
+
+pub boxes-impl-Boxes-end-loop-place-init : boxes-impl-Boxes-end-loop-place-init-goal
+unfolding AllOver
+boxes-impl-Boxes-end-loop-place-init known = grind (lists)
+
+pub boxes-impl-Boxes-end_at-returns-clause-over : boxes-impl-Boxes-end_at-returns-clause-over-goal
+boxes-impl-Boxes-end_at-returns-clause-over known =
+    grind (lists, one_more_over known.args.self.old.list known.args.place)
+
+pub boxes-impl-Boxes-end-returns : boxes-impl-Boxes-end-returns-goal
+boxes-impl-Boxes-end-returns known = grind (lists, take_all known.args.self.new.list known.loop-place.place)

@@ -25,3 +25,8 @@ SameBut None new = new ≡ None
 SameBut (Some old) new =
     (one : Mailbox) × (new ≡ Some one) × (one.stream ≡ old.stream) × (one.body ≡ old.body)
     × (one.trailers ≡ old.trailers) × (one.has_ended ≡ old.has_ended) × (one.reset ≡ old.reset)
+
+-- Every request has been told that its stream is over.
+unfoldable pub AllOver : List Mailbox → Type 0
+AllOver [] = ⊤
+AllOver (one ∷ later) = (one.reset ≡ None → ⊥) × AllOver later

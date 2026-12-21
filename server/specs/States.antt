@@ -4,7 +4,7 @@ from Rattle.h2_core.specs.Streams use OnlyAt, phase_in
 from Rattle.h2_core.types use
     Bytes, Gone, Over, Request, Trailers, connection-Connection as Connection, connection-Event as Event,
     hpack-table-Field as Field
-from Rattle.rattle_h2.specs.Boxes use SameBut, box_at, kept
+from Rattle.rattle_h2.specs.Boxes use AllOver, SameBut, box_at, kept
 from Rattle.rattle_h2.types use
     End, boxes-Mailbox as Mailbox, mailbox-Part as Part, mailbox-State as State, Cut, Empty, Taken
 from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌≡◌, ◌⊎◌, ⊤
@@ -52,3 +52,8 @@ Reads id part old new =
             → (one.body ≡ []) × (one.has_ended ≡ false) × (one.reset ≡ Some code)
         | Empty ↦ (one : Mailbox) × (box_at old id ≡ Some one) × (one.body ≡ []) × (one.has_ended ≡ false) × (one.reset ≡ None)
       ]
+
+-- The connection is over: no stream is open, and every request has been told. By `Reads`, by the clause `waits` of
+-- `send_data` and by that of `wait_for_reset`, nobody waits on it any more, or can begin to.
+abbrev pub IsOver : State → Type 0
+IsOver state = (state.core.streams.list ≡ []) × AllOver state.boxes.list

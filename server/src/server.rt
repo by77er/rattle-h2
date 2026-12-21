@@ -120,7 +120,7 @@ impl<T: Transport + Drop> Server<T> {
                 Step::Request { stream, fields, ends } => {
                     return Poll::Ready(Some(Ok(request::begin(&self.state, stream, fields, ends))));
                 }
-                Step::Over { code } => self.over = Some(code),
+                Step::Done { code } => self.over = Some(code),
                 Step::Wait => match self.fill(context) {
                     Poll::Ready(Ok(0)) => {
                         with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.end(CANCEL, wakers) });

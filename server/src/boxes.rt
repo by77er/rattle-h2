@@ -1,6 +1,7 @@
 //! What has come for the requests that are being answered.
 
-ghost { from Rattle.rattle_h2.specs.Boxes use Distinct, SameBut, box_at, kept };
+ghost { from Rattle.rattle_h2.specs.Boxes use AllOver, Distinct, SameBut, box_at, kept };
+ghost { from native.List use take };
 
 use crate::wakers::Wakers;
 use h2_core::hpack::table::Field;
@@ -137,6 +138,7 @@ impl Boxes {
     fn end_at(&mut self, place: usize, code: u32, wakers: &mut Wakers)
         requires { place < length self.old.list }
         ensures kept { (kept self.new.list ≡ kept self.old.list) × (length self.new.list ≡ length self.old.list) }
+        ensures over { AllOver (take place self.old.list) → AllOver (take (place + 1) self.new.list) }
     {
         let one = &mut self.list[place];
         if one.reset.is_none() {
@@ -151,6 +153,7 @@ impl Boxes {
     #[total]
     #[never_panics]
     pub(crate) fn end(&mut self, code: u32, wakers: &mut Wakers)
+        ensures { AllOver self.new.list }
         ensures kept { kept self.new.list ≡ kept self.old.list }
     {
         let mut place = 0;
