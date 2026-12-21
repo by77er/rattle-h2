@@ -3,6 +3,7 @@
 
 Run it from the repository's root:  tests/mutations.py [word]
 With a word, it runs only the mutations whose names have it. It changes only a copy of the sources.
+JOBS says how many run at once, at first 3. Each takes up to 1.6 GB of memory, and some space in TMPDIR.
 """
 
 import concurrent.futures
@@ -143,6 +144,7 @@ def refusal(root, work, mutation):
         ["nice", "-n", "15", f"{package}/{trial}"], cwd=copy / "_main", text=True, capture_output=True,
         env={**os.environ, "RATTLE_DEV_STATE": str(copy / "state")}, check=False)
     output = run.stdout + run.stderr
+    shutil.rmtree(copy, ignore_errors=True)
     if run.returncode == 0:
         return None
     if len(sys.argv) > 1:
@@ -159,7 +161,7 @@ def main():
         subprocess.run(["bazel", "run", "--ui_event_filters=-info", "--noshow_progress", f"//{package}:{crate}.dev"],
                        cwd=root, check=True, stdout=subprocess.DEVNULL)
     missed = 0
-    with tempfile.TemporaryDirectory() as work, concurrent.futures.ThreadPoolExecutor(3) as pool:
+    with tempfile.TemporaryDirectory() as work, concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "3"))) as pool:
         for mutation, error in zip(chosen, pool.map(lambda it: refusal(root, work, it), chosen)):
             if error is None or error.startswith("BAD"):
                 missed += 1

@@ -5,6 +5,7 @@
 # tests/mutations.py is apart, since it takes a quarter of an hour.
 set -e
 cd "$(dirname "$0")/.."
+tests/dependencies.sh
 nice bazel build //core:h2_core //server:rattle_h2 //examples/hello:hello //examples/plain:plain
 bazel-bin/examples/hello/hello & server=$!
 trap 'kill $server' EXIT
