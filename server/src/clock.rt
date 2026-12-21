@@ -1,23 +1,13 @@
 //! Where a connection learns the time.
 //!
 //! The patience for requests that clients give up comes back with it, and a connection that is quiet for too long ends.
+//!
+//! `Clock` and `Alarm` are `rattle_transport`'s, so one clock serves a connection's every layer. A clock that can't wait
+//! (`alarm` gives none) never ends a connection for being quiet.
 
-use std::boxed::Box;
-use std::future::Future;
-use std::pin::Pin;
 use std::time::Instant;
 
-/// A future that ends once some time has passed.
-pub type Alarm = Pin<Box<dyn Future<Output = ()> + Drop + Send>>;
-
-/// Gives how many milliseconds have passed since some time that never changes. It never goes back.
-pub trait Clock {
-    fn millis(&self) -> u64;
-
-    /// An alarm that rings after this many milliseconds, if this clock can wait. A clock that can't gives none, and then a
-    /// connection never ends for being quiet.
-    fn alarm(&self, millis: u64) -> Option<Alarm>;
-}
+pub use rattle_transport::{Alarm, Clock};
 
 /// The time on this computer, counted from when it was made.
 #[derive(Clone, Copy, Drop)]
