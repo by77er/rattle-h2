@@ -1,7 +1,9 @@
 pub mod Bits
 pub mod Blocks
+pub mod Examples
 pub mod Flow
 pub mod Frames
+pub mod Hpack
 pub mod Huffman
 pub mod HuffmanCode
 pub mod Numbers

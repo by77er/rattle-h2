@@ -1,0 +1,36 @@
+from Rattle.h2_core.specs.Tables use all_sizes, evicted, size_of
+from Rattle.h2_core.types use hpack-table-Field as Field
+from RattleGenerated.Prelude use Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use drop, get_elem?
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl
+
+pub sizes_together : (front back : List Field) → all_sizes (front ++ back) ≡ all_sizes front + all_sizes back
+unfolding all_sizes
+sizes_together [] back = grind
+sizes_together (field ∷ front) back = grind only (sizes_together front back)
+
+pub fits_now : (room : ℕ) (fields : List Field) → all_sizes (evicted room fields) ≤ room
+unfolding all_sizes evicted
+fits_now room [] = grind
+fits_now room (field ∷ later) = grind (fits_now room later)
+
+pub no_larger : (room : ℕ) (fields : List Field) → all_sizes (evicted room fields) ≤ all_sizes fields
+unfolding all_sizes evicted
+no_larger room [] = grind
+no_larger room (field ∷ later) = grind (no_larger room later)
+
+pub enough_room : (room : ℕ) (fields : List Field) → all_sizes fields ≤ room → evicted room fields ≡ fields
+unfolding all_sizes evicted
+enough_room room [] is = refl
+enough_room room (field ∷ later) is = grind
+
+-- The oldest goes first.
+pub one_out : (room : ℕ) (fields : List Field) (oldest : Field)
+    → room < all_sizes fields
+    → get_elem? fields 0 ≡ Some oldest
+    → (all_sizes fields ≡ size_of oldest + all_sizes (drop 1 fields))
+      × (evicted room fields ≡ evicted room (drop 1 fields))
+unfolding all_sizes evicted
+one_out room [] oldest full is = grind only is
+one_out room (field ∷ later) oldest full is = grind

@@ -52,6 +52,27 @@ def tree(codes):
     return [children[node, bit] for node in range(256) for bit in (0, 1)], [paths[node] for node in range(256)]
 
 
+def examples(text):
+    """Appendix C.3 to C.6: for each connection, the table's limit, and for each block its bytes, fields and table."""
+    text = re.sub(r"\n\n\n+[^\n]*\[Page \d+\]\n\f?\n?RFC 7541[^\n]*\n+", "\n", text[text.rindex("Appendix C.  Examples"):])
+    for section, limit in ((3, 4096), (4, 4096), (5, 256), (6, 256)):
+        blocks = []
+        for number in (1, 2, 3):
+            part = text[text.rindex(f"C.{section}.{number}.  "):]
+            dump = part[part.index("Hex dump of encoded data:"):part.index("Decoding process:")]
+            lines = re.findall(r"^   ((?:[0-9a-f]{2,4} ?)+)\s*\|", dump, re.M)
+            octets = bytes.fromhex("".join(lines))
+            after = part[part.index("Dynamic Table (after decoding):"):]
+            table_text, listed = after.split("Decoded header list:", 1)
+            entries = re.findall(r"^   \[ *\d+\] \(s = +\d+\) (.*(?:\n {15,}\S.*)*)", table_text, re.M)
+            entries = [re.sub(r"\n +", " ", entry) for entry in entries]
+            fields = re.match(r"\s*\n((?:   \S.*\n(?: {5,}\S.*\n)*)+)", listed)[1]
+            fields = re.sub(r"\n {5,}", "", fields).strip().split("\n")
+            cut = lambda line: re.match(r"\s*(:?[^:]+): (.*)$", line).groups()
+            blocks.append((octets, [cut(line) for line in fields], [cut(line) for line in entries]))
+        yield section, limit, blocks
+
+
 def rows(items, width, indent):
     lines, line = [], ""
     for item in items:
@@ -126,6 +147,36 @@ unfoldable pub static_table : List (List ℕ × List ℕ)
 static_table = [
 {body}
   ]
+"""
+    listed = lambda fields: "[\n" + ",\n".join(
+        f"    record {{ name = {octets(name)}; value = {octets(value)} }}" for name, value in fields) + "\n  ]"
+    parts = []
+    for section, limit, blocks in examples(text):
+        table = "[]"
+        for number, (data, fields, entries) in enumerate(blocks, 1):
+            name = f"C{section}-{number}"
+            parts.append(f"""-- C.{section}.{number}
+abbrev pub {name} : Type 0
+{name} = block {len(data)} [] {table} {limit} 4096 [
+{rows([str(byte) for byte in data], 100, "    ").rstrip(",")}
+  ] ≡ Ok ({name}-fields, {name}-table, {limit})""")
+            parts.insert(-1, f"""abbrev pub {name}-fields : List Field
+{name}-fields = {listed(fields)}
+
+abbrev pub {name}-table : List Field
+{name}-table = {listed(entries[::-1])}""")
+            table = f"{name}-table"
+    body = "\n\n".join(parts)
+    yield "core/specs/Examples.antt", f"""-- {head}
+--
+-- The RFC's own examples (Appendix C.3 to C.6): what `block` gives for each connection's three blocks, with and without
+-- the Huffman code, and the dynamic table after each one, the oldest field first.
+from Rattle.h2_core.specs.Blocks use block
+from Rattle.h2_core.types use hpack-table-Field as Field
+from RattleGenerated.Prelude use Ok, ◌≡◌
+from std.List use List, [], ◌∷◌
+
+{body}
 """
 
 

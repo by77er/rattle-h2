@@ -1,0 +1,104 @@
+from Prim.Native.Nat use suc, zero
+from Rattle.h2_core.crate.proofs.BlockLaws use same_block
+from Rattle.h2_core.crate.proofs.SizeLaws use sizes_together
+from Rattle.h2_core.crate.proofs.HuffmanLaws use decodes_the_code
+from Rattle.h2_core.crate.proofs.Rules use lists
+from Rattle.h2_core.specs.Blocks use AreShort, block, block_of, go_on, lines_of, piece
+from Rattle.h2_core.specs.Hpack use
+    BlocksComeBack, CodedStringsComeBack, NumbersComeBack, StaysInBudget, StringsComeBack
+from Rattle.h2_core.specs.Numbers use later_octets, later_of
+from Rattle.h2_core.specs.Strings use string_of
+from Rattle.h2_core.specs.Tables use added, all_sizes, evicted, size_of
+from Rattle.h2_core.types use Line, OfConnection, Resize, hpack-block-Piece as Piece, hpack-table-Field as Field
+from RattleGenerated.Prelude use Err, None, Ok, Option, Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌/◌, ◌^◌, ◌≡◌, ◌≤◌
+from native.List use drop, length, take
+from native.Nat use pow-suc
+from std.Bool use cond, false
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use refl
+
+octets_come_back : (left more value : ℕ) (rest : List ℕ) → value ≤ more → value < 128 ^ suc left
+    → later_octets (suc left) (later_of more value ++ rest) ≡ Some (value, rest)
+unfolding later_octets later_of
+octets_come_back left zero value rest enough small = grind (lists)
+octets_come_back zero (suc more) value rest enough small = grind (lists)
+octets_come_back (suc left) (suc more) value rest enough small =
+    grind (lists, octets_come_back left more (value / 128) rest, pow-suc 128 (suc left))
+
+pub numbers_come_back : NumbersComeBack
+numbers_come_back high mask value rest is aligned small =
+    grind (lists, octets_come_back 3 value (value - mask) rest)
+
+pub taken : (front back : List ℕ) → take (length front) (front ++ back) ≡ front
+taken front back = grind (lists)
+
+pub left_over : (front back : List ℕ) → drop (length front) (front ++ back) ≡ back
+left_over [] back = grind (lists)
+left_over (_ ∷ front) back = left_over front back
+
+pub strings_come_back : StringsComeBack
+strings_come_back text rest small =
+    grind (lists, numbers_come_back 0 127 (length text) (text ++ rest), append_assoc, left_over text rest)
+
+pub coded_strings_come_back : CodedStringsComeBack
+coded_strings_come_back text code rest small is =
+    grind (lists, numbers_come_back 128 127 (length code) (code ++ rest), append_assoc, left_over code rest, (decodes_the_code text code).1 is)
+
+line_comes_back : (table : List Field) (field : Field) (rest : List ℕ)
+    → length field.name < 268435456 → length field.value < 268435456
+    → piece table ((0 ∷ string_of field.name ++ string_of field.value) ++ rest) ≡ Some (Line field false, rest)
+line_comes_back table field rest short_name short_value =
+    grind (lists, strings_come_back field.name (string_of field.value ++ rest) short_name,
+      strings_come_back field.value rest short_value)
+
+lines_come_back : (left : ℕ) (so_far fields : List Field) (budget : ℕ) → AreShort fields → all_sizes fields ≤ budget
+    → length (lines_of fields) ≤ left
+    → block left so_far [] 0 budget (lines_of fields) ≡ Ok (so_far ++ fields, [], 0)
+unfolding block lines_of AreShort all_sizes
+lines_come_back zero so_far [] budget short fits enough = grind (lists)
+lines_come_back (suc left) so_far [] budget short fits enough = grind (lists)
+lines_come_back zero so_far (field ∷ later) budget short fits enough = grind (lists)
+lines_come_back (suc left) so_far (field ∷ later) budget short fits enough =
+    grind (lists, line_comes_back [] field (lines_of later) short.0 short.1,
+      lines_come_back left (so_far ++ [ field ]) later (budget - size_of field))
+
+none_left : (table : List Field) → evicted 0 table ≡ []
+unfolding evicted all_sizes
+none_left [] = refl
+none_left (field ∷ later) = grind (none_left later)
+
+pub blocks_come_back : BlocksComeBack
+unfolding block
+blocks_come_back fields table limit budget short fits =
+    grind (lists, none_left table, lines_come_back (length (lines_of fields)) [] fields budget short fits)
+
+-- What one more piece does, whichever it is.
+unfoldable Bounded : (left : ℕ) → Type 0
+Bounded left = (so_far table : List Field) (limit budget : ℕ) (bytes : List ℕ)
+    (fields its_table : List Field) (its_limit : ℕ)
+    → block left so_far table limit budget bytes ≡ Ok (fields, its_table, its_limit)
+    → all_sizes fields ≤ all_sizes so_far + budget
+
+one_more_piece : (left : ℕ) → Bounded left → (so_far table : List Field) (limit budget : ℕ)
+    (step : Option (Piece × List ℕ)) (fields its_table : List Field) (its_limit : ℕ)
+    → go_on (block left) so_far table limit budget step ≡ Ok (fields, its_table, its_limit)
+    → all_sizes fields ≤ all_sizes so_far + budget
+unfolding Bounded all_sizes
+one_more_piece left before so_far table limit budget None fields its_table its_limit is = grind only is
+one_more_piece left before so_far table limit budget (Some (Line field is_kept, rest)) fields its_table its_limit is =
+    grind (before (so_far ++ [ field ]) (cond is_kept (added limit field table) table) limit (budget - size_of field)
+      rest fields its_table its_limit, sizes_together so_far [ field ])
+one_more_piece left before so_far table limit budget (Some (Resize size, rest)) fields its_table its_limit is =
+    grind (before so_far (evicted size table) size budget rest fields its_table its_limit)
+
+in_budget : (left : ℕ) → Bounded left
+unfolding block Bounded
+in_budget zero so_far table limit budget bytes fields its_table its_limit is = grind
+in_budget (suc left) so_far table limit budget bytes fields its_table its_limit is =
+    grind only (one_more_piece left (in_budget left) so_far table limit budget (piece table bytes) fields its_table
+      its_limit, is)
+
+pub stays_in_budget : StaysInBudget
+unfolding all_sizes Bounded
+stays_in_budget left table limit budget bytes fields its_table its_limit is =
+    grind (in_budget left [] table limit budget bytes fields its_table its_limit is)

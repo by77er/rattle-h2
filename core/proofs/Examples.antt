@@ -1,0 +1,56 @@
+-- `block` against the RFC's own examples, each by computation.
+use Rattle.h2_core.specs.Examples as Examples
+from Rattle.h2_core.specs.Blocks use block
+from Rattle.h2_core.specs.Huffman use bytes_fed
+from Rattle.h2_core.specs.Numbers use later_octets
+from Rattle.h2_core.specs.StaticTable use static_table
+from Rattle.h2_core.specs.Tables use all_sizes, evicted
+from std.Path use refl
+
+pub C3-1 : Examples.C3-1
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C3-1 = refl
+
+pub C3-2 : Examples.C3-2
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C3-2 = refl
+
+pub C3-3 : Examples.C3-3
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C3-3 = refl
+
+pub C4-1 : Examples.C4-1
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C4-1 = refl
+
+pub C4-2 : Examples.C4-2
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C4-2 = refl
+
+pub C4-3 : Examples.C4-3
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C4-3 = refl
+
+pub C5-1 : Examples.C5-1
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C5-1 = refl
+
+pub C5-2 : Examples.C5-2
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C5-2 = refl
+
+pub C5-3 : Examples.C5-3
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C5-3 = refl
+
+pub C6-1 : Examples.C6-1
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C6-1 = refl
+
+pub C6-2 : Examples.C6-2
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C6-2 = refl
+
+pub C6-3 : Examples.C6-3
+unfolding block all_sizes evicted bytes_fed later_octets static_table
+C6-3 = refl

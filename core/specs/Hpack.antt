@@ -1,0 +1,36 @@
+-- What HPACK guarantees as a whole.
+from Rattle.h2_core.specs.Blocks use AreShort, block, block_of
+from Rattle.h2_core.specs.Huffman use IsCodeOf
+from Rattle.h2_core.specs.Numbers use IsMask, number, number_of
+from Rattle.h2_core.specs.Strings use string, string_of
+from Rattle.h2_core.specs.Tables use all_sizes
+from Rattle.h2_core.types use hpack-table-Field as Field
+from RattleGenerated.Prelude use Ok, Some, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use length
+from std.List use List, [], ◌++◌
+
+-- Whatever comes after it, a number that was written is read again, and what is left is what came after it.
+abbrev pub NumbersComeBack : Type 0
+NumbersComeBack = (high mask value : ℕ) (rest : List ℕ) → IsMask mask → high % (mask + 1) ≡ 0 → value < 268435456
+    → number mask (number_of high mask value ++ rest) ≡ Some (value, rest)
+
+-- So is a string without the Huffman code,
+abbrev pub StringsComeBack : Type 0
+StringsComeBack = (text rest : List ℕ) → length text < 268435456 → string (string_of text ++ rest) ≡ Some (text, rest)
+
+-- and one with it.
+abbrev pub CodedStringsComeBack : Type 0
+CodedStringsComeBack = (text code rest : List ℕ) → length code < 268435456 → IsCodeOf text code
+    → string (number_of 128 127 (length code) ++ code ++ rest) ≡ Some (text, rest)
+
+-- A block that this side writes is read as its fields by any peer that follows the RFC, whatever is in the peer's
+-- dynamic table, if its limits allow the fields.
+abbrev pub BlocksComeBack : Type 0
+BlocksComeBack = (fields table : List Field) (limit budget : ℕ) → AreShort fields → all_sizes fields ≤ budget
+    → block (length (block_of fields)) [] table limit budget (block_of fields) ≡ Ok (fields, [], 0)
+
+-- No block gives more than the budget, however small the block itself is.
+abbrev pub StaysInBudget : Type 0
+StaysInBudget = (left : ℕ) (table : List Field) (limit budget : ℕ) (bytes : List ℕ)
+    (fields its_table : List Field) (its_limit : ℕ)
+    → block left [] table limit budget bytes ≡ Ok (fields, its_table, its_limit) → all_sizes fields ≤ budget
