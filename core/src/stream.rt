@@ -2,13 +2,14 @@
 
 ghost { from Rattle.h2_core.specs.Connections use held };
 ghost { from Rattle.h2_core.specs.Streams use TookFrame };
-ghost { from Rattle.h2_core.types use Content, Fields };
+ghost { from Rattle.h2_core.types use Body, Content, Fields };
 
 use crate::fault::{FLOW_CONTROL_ERROR, Fault, PROTOCOL_ERROR};
 use crate::flow::Window;
+use crate::message::Status;
 use crate::phase::{self, Act, Phase};
 
-/// How much of a request's body the server takes before the program has consumed any of it.
+/// How much of a message's body this side takes before the program has consumed any of it.
 pub const START: u32 = 65_535;
 
 /// What a peer may still send, which this side gives back in larger pieces.
@@ -66,21 +67,34 @@ impl Credit {
     }
 }
 
+/// What this side waits for from the peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The response.
+    Head,
+    /// The response to a HEAD request, which has no body, whatever length it gives.
+    HeadOnly,
+    /// The body, and then trailers.
+    Body,
+}
+
 #[derive(Clone, Copy, Drop)]
 pub struct Stream {
     pub id: u32,
     pub phase: Phase,
     pub window: Window,
     pub credit: Credit,
-    /// The bytes of the body that are still to come, if the request has a `content-length`.
+    /// The bytes of the body that are still to come, if the message has a `content-length`.
     pub missing: Option<u64>,
+    pub part: Part,
 }
 
 impl Stream {
-    /// Takes the frame's bytes off the length that the request has given, and checks the end (8.1.1).
+    /// Takes the frame's bytes off the length that the message has given, and checks the end (8.1.1).
     fn count(&mut self, count: usize, ends: bool) -> bool
         ensures {
             (self.new.id ≡ self.old.id) × (self.new.phase ≡ self.old.phase) × (self.new.window ≡ self.old.window)
+            × (self.new.part ≡ self.old.part)
         }
     {
         match self.missing {
@@ -95,11 +109,15 @@ impl Stream {
         }
     }
 
-    /// A DATA frame from the client. `whole` is its length with the padding.
+    /// A DATA frame from the peer. `whole` is its length with the padding.
     pub fn take_data(&mut self, whole: u32, count: usize, ends: bool) -> Result<(), Fault>
         ensures { TookFrame (Content ends) result self.old self.new }
+        ensures part { result ≡ Ok tt → (self.old.part ≡ Body) × (self.new.part ≡ Body) }
     {
         self.phase = phase::receive(self.phase, Act::Content(ends), self.id)?;
+        if self.part != Part::Body {
+            return Err(Fault::OfStream(self.id, PROTOCOL_ERROR));
+        }
         if !self.credit.take(whole) {
             return Err(Fault::OfStream(self.id, FLOW_CONTROL_ERROR));
         }
@@ -109,13 +127,34 @@ impl Stream {
         Ok(())
     }
 
-    /// Trailers from the client.
+    /// A response that comes before the real one. It can't be the last (8.1).
+    pub fn take_interim(&mut self, ends: bool) -> Result<(), Fault>
+        ensures { TookFrame (Fields false) result self.old self.new }
+        ensures part { self.new.part ≡ self.old.part }
+    {
+        self.phase = phase::receive(self.phase, Act::Fields(false), self.id)?;
+        if ends { Err(Fault::OfStream(self.id, PROTOCOL_ERROR)) } else { Ok(()) }
+    }
+
+    /// The response's first fields.
+    pub fn take_response(&mut self, status: Status, ends: bool) -> Result<(), Fault>
+        ensures { TookFrame (Fields ends) result self.old self.new }
+        ensures part { result ≡ Ok tt → self.new.part ≡ Body }
+    {
+        self.phase = phase::receive(self.phase, Act::Fields(ends), self.id)?;
+        self.missing = if self.part == Part::HeadOnly || status.is_empty { Some(0) } else { status.length };
+        self.part = Part::Body;
+        if self.count(0, ends) { Ok(()) } else { Err(Fault::OfStream(self.id, PROTOCOL_ERROR)) }
+    }
+
+    /// Trailers from the peer.
     pub fn take_trailers(&mut self, ends: bool) -> Result<(), Fault>
         ensures { TookFrame (Fields ends) result self.old self.new × (result ≡ Ok tt → ends ≡ true) }
+        ensures part { result ≡ Ok tt → (self.old.part ≡ Body) × (self.new.part ≡ Body) }
     {
         self.phase = phase::receive(self.phase, Act::Fields(ends), self.id)?;
         // Only the last fields can come after the first.
-        if !ends || !self.count(0, true) {
+        if self.part != Part::Body || !ends || !self.count(0, true) {
             return Err(Fault::OfStream(self.id, PROTOCOL_ERROR));
         }
         Ok(())

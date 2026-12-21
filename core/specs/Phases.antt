@@ -1,4 +1,4 @@
--- RFC 9113, 5.1, for a server that never pushes.
+-- RFC 9113, 5.1, without server push, which neither a server nor a client here takes part in.
 from Rattle.h2_core.types use
     Abort, Closed, Content, Credit, Fields, HalfClosedLocal, HalfClosedRemote, Idle, OfConnection, OfStream, Open,
     Rank, fault-Fault as Fault, phase-Act as Act, phase-Phase as Phase
@@ -24,6 +24,7 @@ after_receiving phase Credit _ = Ok phase
 
 abbrev pub after_sending : Phase → Act → Option Phase
 after_sending phase Rank = Some phase
+after_sending Idle (Fields ends) = Some (cond ends HalfClosedLocal Open)
 after_sending Idle _ = None
 after_sending Closed _ = None
 after_sending _ Abort = Some Closed
@@ -41,7 +42,7 @@ pub data Carries : Act → (ends : Bool) → Type 0 where
   fields : (ends : Bool) → Carries (Fields ends) ends
   content : (ends : Bool) → Carries (Content ends) ends
 
--- What a frame from the client does.
+-- What a frame from the peer does.
 pub data Receives : Phase → Act → Phase → Type 0 where
   opens : Receives Idle (Fields false) Open
   opens_and_ends : Receives Idle (Fields true) HalfClosedRemote
@@ -53,8 +54,10 @@ pub data Receives : Phase → Act → Phase → Type 0 where
   credits : {phase : Phase} → (phase ≡ Idle → ⊥) → Receives phase Credit phase
   ranks : {phase : Phase} → Receives phase Rank phase
 
--- What a frame from this server does.
+-- What a frame from this side does.
 pub data Sends : Phase → Act → Phase → Type 0 where
+  opens : Sends Idle (Fields false) Open
+  opens_and_ends : Sends Idle (Fields true) HalfClosedLocal
   goes_on : {act : Act} → Carries act false → Sends Open act Open
   ends_its_part : {act : Act} → Carries act true → Sends Open act HalfClosedLocal
   goes_on_alone : {act : Act} → Carries act false → Sends HalfClosedRemote act HalfClosedRemote

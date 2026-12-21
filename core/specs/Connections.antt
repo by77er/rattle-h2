@@ -2,27 +2,28 @@
 from Rattle.h2_core.specs.Flow use Moves, granted, room, spent
 from Rattle.h2_core.specs.Frames use head_bytes
 from Rattle.h2_core.specs.Phases use Receives, Sends
-from Rattle.h2_core.specs.Streams use OnlyAt, at, phase_in
+from Rattle.h2_core.specs.Streams use OnlyAt, at, phase_in, waits_in
 from Rattle.h2_core.types use
-    Abort, Content, Fields, connection-Connection as Connection, connection-Event as Event,
-    Nothing, Over, Request,
+    Abort, Content, Fields, Interim, Leaving, Response, connection-Connection as Connection, connection-Event as Event,
+    Idle, Nothing, Over, Request,
     Bytes, Gone, Room, Start, Trailers,
     Wait, fault-Fault as Fault, flow-Window as Window, phase-Act as Act, phase-Phase as Phase,
     stream-Credit as Credit, stream-Stream as Stream, streams-Streams as Streams
-from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from native.Bool use leb
 from native.List use length, take
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌
 
 -- ---- What an event says
 
--- The client's highest stream may have gone up, which closes those that it skipped. Nothing else has changed.
+-- The highest stream may have gone up, which closes those that it skipped. Nothing else has changed.
 abbrev pub Quiet : (old new : Streams) → Type 0
 Quiet old new = (old.last ≤ new.last) × ((id : ℕ) → at new.list id ≡ at old.list id)
 
--- What may be sent hasn't changed.
+-- What may be sent hasn't changed, and nor has the side.
 abbrev pub SameWindow : (old new : Connection) → Type 0
-SameWindow old new = (new.window ≡ old.window) × (new.start ≡ old.start)
+SameWindow old new = (new.window ≡ old.window) × (new.start ≡ old.start) × (new.is_client ≡ old.is_client)
 
 abbrev pub Received : (id : ℕ) → Act → (old new : Connection) → Type 0
 Received id act old new =
@@ -30,28 +31,48 @@ Received id act old new =
     × OnlyAt id old.streams new.streams × (old.streams.last ≤ new.streams.last) × SameWindow old new
 
 -- One stream's window has gone up by this much, or the stream is gone.
+abbrev pub IsOpen : (id : ℕ) → Connection → Type 0
+IsOpen id it = (one : Stream) × (at it.streams.list id ≡ Some one)
+
+-- Whether a client waits for a response on this stream goes from one to the other.
+abbrev pub Waited : (id : ℕ) → (before after : Bool) → (old new : Connection) → Type 0
+Waited id before after old new = (waits_in old.streams id ≡ before) × (waits_in new.streams id ≡ after)
+
+-- It still waits if it did, or it is gone.
+abbrev pub KeepsWait : (id : ℕ) → (old new : Connection) → Type 0
+KeepsWait id old new = (waits_in new.streams id ≡ waits_in old.streams id) ⊎ (at new.streams.list id ≡ None)
+
 abbrev pub Granted : (by : ℕ) → (old new : Option Stream) → Type 0
 Granted by None new = new ≡ None
 Granted by (Some old) new =
-    (one : Stream) × (new ≡ Some one) × (one.phase ≡ old.phase) × (one.id ≡ old.id) × Moves (granted by) old.window one.window
+    (one : Stream) × (new ≡ Some one) × (one.phase ≡ old.phase) × (one.id ≡ old.id) × (one.part ≡ old.part) × Moves (granted by) old.window one.window
 
 -- What has happened to the streams and windows if the connection gives this event.
 abbrev pub Says : Event → (old new : Connection) → Type 0
 Says Wait old new = Quiet old.streams new.streams × SameWindow old new
 Says Nothing old new = Quiet old.streams new.streams × SameWindow old new
-Says (Request id fields ends) old new = Received id (Fields ends) old new
-Says (Bytes id bytes ends) old new = Received id (Content ends) old new
-Says (Trailers id fields) old new = Received id (Fields true) old new
-Says (Gone id code) old new = ((one : Stream) × (at old.streams.list id ≡ Some one)) × Received id Abort old new
+Says (Request id fields ends) old new = (old.is_client ≡ false) × Received id (Fields ends) old new × (waits_in new.streams id ≡ false)
+Says (Response id fields ends) old new =
+    (old.is_client ≡ true) × Received id (Fields ends) old new × IsOpen id old × Waited id true false old new
+Says (Interim id fields) old new =
+    (old.is_client ≡ true) × Received id (Fields false) old new × IsOpen id old × Waited id true true old new
+Says (Leaving last code) old new =
+    (old.is_client ≡ true) × (new.streams.last ≡ old.streams.last) × SameWindow old new
+    × ((id : ℕ) → at new.streams.list id ≡ cond (leb id last) (at old.streams.list id) None)
+Says (Bytes id bytes ends) old new =
+    Received id (Content ends) old new × IsOpen id old × Waited id false false old new
+Says (Trailers id fields) old new =
+    Received id (Fields true) old new × IsOpen id old × Waited id false false old new
+Says (Gone id code) old new = IsOpen id old × Received id Abort old new × (at new.streams.list id ≡ None)
 Says (Room id by) old new =
-    (new.start ≡ old.start) × (new.streams.last ≡ old.streams.last) × OnlyAt id old.streams new.streams
+    (new.start ≡ old.start) × (new.is_client ≡ old.is_client) × (new.streams.last ≡ old.streams.last) × OnlyAt id old.streams new.streams
     × (((id ≡ 0) × (at new.streams.list id ≡ at old.streams.list id) × Moves (granted by) old.window new.window)
       ⊎ ((id ≡ 0 → ⊥) × (new.window ≡ old.window) × Granted by (at old.streams.list id) (at new.streams.list id)))
 Says (Start size) old new =
-    Quiet old.streams new.streams × (new.window ≡ old.window) × (new.start ≡ size)
+    Quiet old.streams new.streams × (new.window ≡ old.window) × (new.start ≡ size) × (new.is_client ≡ old.is_client)
 Says (Over code) old new = (new.streams.list ≡ []) × (old.streams.last ≤ new.streams.last) × SameWindow old new
 
--- ---- What the client can make the server keep or do
+-- ---- What the peer can make this side keep or do
 
 -- How much of the bodies the program holds, or hasn't said that it has consumed.
 abbrev pub held : Credit → ℕ
@@ -97,7 +118,17 @@ ends_flag ends = cond ends 1 0
 abbrev pub Sent : (id : ℕ) → Act → (old new : Connection) → Type 0
 Sent id act old new =
     Sends (phase_in old.streams id) act (phase_in new.streams id) × OnlyAt id old.streams new.streams
-    × (new.streams.last ≡ old.streams.last) × (new.start ≡ old.start) × (new.credit ≡ old.credit) × (energy new ≤ energy old)
+    × KeepsWait id old new
+    × (new.streams.last ≡ old.streams.last) × (new.start ≡ old.start) × (new.is_client ≡ old.is_client) × (new.credit ≡ old.credit) × (energy new ≤ energy old)
+
+-- A client's request on a stream of its own (5.1.1): the number is odd, and higher than any before.
+abbrev pub Opened : (id : ℕ) → (ends : Bool) → (old new : Connection) → Type 0
+Opened id ends old new =
+    (old.is_client ≡ true) × (id % 2 ≡ 1) × (old.streams.last < id) × (id < 2147483648) × (new.streams.last ≡ id)
+    × (waits_in new.streams id ≡ true)
+    × (phase_in old.streams id ≡ Idle) × Sends (phase_in old.streams id) (Fields ends) (phase_in new.streams id)
+    × OnlyAt id old.streams new.streams × SameWindow old new × (new.credit ≡ old.credit)
+    × (length old.streams.list < old.limit) × (energy new ≤ energy old + 2)
 
 -- A header block as a HEADERS frame and the CONTINUATION frames that it needs.
 pub data Split : (id kind flags : ℕ) → (block bytes : List ℕ) → Type 0 where

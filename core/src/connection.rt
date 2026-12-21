@@ -1,13 +1,14 @@
-//! A server's side of a connection, with no input or output of its own.
+//! One side of a connection, with no input or output of its own: a server's ([`Connection::new`]) or a client's
+//! ([`Connection::client`]).
 //!
 //! [`Connection::step`] takes one frame from the bytes that have come, and says what happened. What there is to send is
 //! in [`Connection::take_output`].
 
 ghost { from Rattle.h2_core.specs.Blocks use AreShort, block_of };
-ghost { from Rattle.h2_core.specs.Connections use Ending, Quiet, SameWindow, Says, SentData, Sent, Split, Took, TookOr, energy, ends_flag, held };
+ghost { from Rattle.h2_core.specs.Connections use Ending, Opened, Quiet, SameWindow, Says, SentData, Sent, Split, Took, TookOr, energy, ends_flag, held };
 ghost { from Rattle.h2_core.specs.Flow use room };
 ghost { from Rattle.h2_core.specs.Frames use head_bytes, word_bytes };
-ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, phase_in };
+ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, phase_in, waits_in };
 ghost { from Rattle.h2_core.types use Abort, Fields, Idle, Over, stream-Stream as Stream, Nothing };
 ghost { from native.Bool use eqb };
 ghost { from std.Bool use cond };
@@ -22,7 +23,7 @@ use crate::hpack::block;
 use crate::hpack::table::{Field, Table};
 use crate::message;
 use crate::phase::{self, Act, Phase};
-use crate::stream::{Credit, START, Stream};
+use crate::stream::{Credit, Part, START, Stream};
 use crate::streams::Streams;
 use std::vec::Vec;
 
@@ -32,7 +33,7 @@ pub static PREFACE: [u8; 24] = *b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 /// The longest payload that either side sends, which is the default of SETTINGS_MAX_FRAME_SIZE.
 pub const MOST_PAYLOAD: u32 = 16_384;
 
-/// How many requests of a connection may be open.
+/// How many requests of a connection may be open. A client keeps to its server's limit too, if that is lower.
 pub const MOST_STREAMS: usize = 100;
 
 /// The bytes of a header block, and the frames that it may come in.
@@ -42,7 +43,7 @@ pub const MOST_PARTS: u32 = 64;
 /// What the sizes of a message's fields may add up to.
 pub const MOST_FIELDS: u32 = 65_536;
 
-/// How much of all bodies together the server takes before the program has consumed any of it.
+/// How much of all bodies together this side takes before the program has consumed any of it.
 pub const MOST_BODIES: u32 = 1_048_576;
 
 /// How many streams may end early before [`Connection::forgive`].
@@ -62,10 +63,18 @@ pub enum Event {
     Request { stream: u32, fields: Vec<Field>, ends: bool },
     /// A part of a request's body. If it `ends`, that was the last.
     Bytes { stream: u32, bytes: Vec<u8>, ends: bool },
-    /// The fields after the body, which end the request.
+    /// The response to a request of this client. If it `ends`, it has no body.
+    Response { stream: u32, fields: Vec<Field>, ends: bool },
+    /// A response with a status from 100 to 199. The real one is still to come.
+    Interim { stream: u32, fields: Vec<Field> },
+    /// The fields after the body, which end the message.
     Trailers { stream: u32, fields: Vec<Field> },
-    /// The stream is gone, by the client's wish or after an error, with this code.
+    /// The stream is gone, by the peer's wish or after an error, with this code. If a client gets `REFUSED_STREAM`, the
+    /// server has done nothing with the request, so it may be sent again (8.7).
     Gone { stream: u32, code: u32 },
+    /// The server takes no more requests on this connection. It has done nothing with those above `last`, which are
+    /// gone from here, and may be sent again on another connection.
+    Leaving { last: u32, code: u32 },
     /// This much more may be sent on one stream, or on the connection if the stream is 0.
     Room { stream: u32, by: u32 },
     /// Every stream's window now starts with this size.
@@ -86,41 +95,72 @@ struct Pending {
 
 #[derive(Drop)]
 pub struct Connection {
+    is_client: bool,
     streams: Streams,
     greeted: bool,
     settled: bool,
     failed: Option<u32>,
     leaving: bool,
+    /// How many streams a client may have open now.
+    limit: u32,
     pending: Option<Pending>,
     table: Table,
-    /// The size that windows start with, by the client's settings.
+    /// The size that windows start with, by the peer's settings.
     start: u32,
     window: Window,
     credit: Credit,
     patience: u32,
     forgotten: Vec<u32>,
+    /// The highest stream that there was no more room for in `forgotten`.
+    horizon: u32,
     out: Vec<u8>,
-    ghost few: { (length streams.list ≤ 100) × (patience ≤ 200) × (length forgotten ≤ 64) },
+    ghost few: { (length streams.list ≤ 100) × (limit ≤ 100) × (patience ≤ 200) × (length forgotten ≤ 64) },
     ghost fit: { (start ≤ 2147483647) × AllFit start streams.list × (room 65535 window ≤ 2147483647) },
 }
 
 impl Connection {
-    /// A new connection, with this side's settings already in its output.
+    /// A server's side of a new connection, with its settings already in its output.
     pub fn new() -> Connection
         ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × (result.patience ≡ 200) }
+        ensures role { result.is_client ≡ false }
         ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
     {
         let mut out = Vec::new();
         Head { length: 12, kind: 4, flags: 0, stream: 0 }.put(&mut out);
         put_setting(&mut out, 3, MOST_STREAMS as u32);
         put_setting(&mut out, 6, MOST_FIELDS);
+        Connection::with(false, out)
+    }
+
+    /// A client's side of a new connection, with the preface and its settings already in its output.
+    pub fn client() -> Connection
+        ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × (result.patience ≡ 200) }
+        ensures role { result.is_client ≡ true }
+        ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
+    {
+        let mut out = PREFACE.to_vec();
+        Head { length: 12, kind: 4, flags: 0, stream: 0 }.put(&mut out);
+        // The server may not push (8.4).
+        put_setting(&mut out, 2, 0);
+        put_setting(&mut out, 6, MOST_FIELDS);
+        Connection::with(true, out)
+    }
+
+    fn with(is_client: bool, mut out: Vec<u8>) -> Connection
+        ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × (result.patience ≡ 200) }
+        ensures role { result.is_client ≡ is_client }
+        ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
+    {
         put_window_update(&mut out, 0, MOST_BODIES - START);
         Connection {
+            is_client,
             streams: Streams::new(),
-            greeted: false,
+            // Only a client sends a preface.
+            greeted: is_client,
             settled: false,
             failed: None,
             leaving: false,
+            limit: MOST_STREAMS as u32,
             pending: None,
             table: Table::new(),
             start: START,
@@ -128,6 +168,7 @@ impl Connection {
             credit: Credit::new(MOST_BODIES),
             patience: PATIENCE,
             forgotten: Vec::new(),
+            horizon: 0,
             out,
         }
     }
@@ -203,8 +244,14 @@ impl Connection {
         ensures ending { Ending result }
     {
         self.failed = Some(code);
-        put_goaway(&mut self.out, self.streams.last(), code);
+        let last = self.last_of_peer();
+        put_goaway(&mut self.out, last, code);
         self.over(code)
+    }
+
+    /// The highest stream that the peer has begun. A server begins none here.
+    fn last_of_peer(&self) -> u32 {
+        if self.is_client { 0 } else { self.streams.last() }
     }
 
     /// Ends a stream by an error (5.4.2).
@@ -217,7 +264,7 @@ impl Connection {
         self.drop_early(stream, code)
     }
 
-    /// A stream has ended early, if it was there. A client that does it all the time loses the connection.
+    /// A stream has ended early, if it was there. A peer that does it all the time loses the connection.
     fn drop_early(&mut self, stream: u32, code: u32) -> Event
         ensures { Took 17 result self.old self.new }
         ensures ending { Ending result }
@@ -240,7 +287,10 @@ impl Connection {
         }
     {
         if self.forgotten.len() >= MOST_FORGOTTEN {
-            self.forgotten.remove(0);
+            let oldest = self.forgotten.remove(0);
+            if oldest > self.horizon {
+                self.horizon = oldest;
+            }
         }
         self.forgotten.push(stream);
     }
@@ -275,8 +325,8 @@ impl Connection {
             Frame::Priority { .. } => Ok(Event::Nothing),
             Frame::Reset { stream, code } => self.take_reset(stream, code),
             Frame::Settings { entries } => self.take_settings(entries),
-            // A client that says GOAWAY only refuses streams that this side would begin, which it never does (6.8).
-            Frame::SettingsAck | Frame::PingAck | Frame::GoAway | Frame::Unknown => Ok(Event::Nothing),
+            Frame::SettingsAck | Frame::PingAck | Frame::Unknown => Ok(Event::Nothing),
+            Frame::GoAway { last, code } => Ok(self.take_goaway(last, code)),
             Frame::Ping { data } => {
                 Head { length: 8, kind: 6, flags: 1, stream: 0 }.put(&mut self.out);
                 self.out.extend_from_slice(data);
@@ -301,7 +351,14 @@ impl Connection {
         // Whatever becomes of the stream, the table has to see the block.
         let fields = block::read(&mut self.table, &pending.block, MOST_FIELDS)?;
         if pending.stream <= self.streams.last() {
-            self.take_trailers(pending.stream, fields, pending.ends)
+            if self.is_client {
+                self.take_answer(pending.stream, fields, pending.ends)
+            } else {
+                self.take_trailers(pending.stream, fields, pending.ends)
+            }
+        } else if self.is_client {
+            // No answer comes before its request (5.1).
+            Err(Fault::OfConnection(PROTOCOL_ERROR))
         } else {
             self.take_request(pending.stream, fields, pending.ends)
         }
@@ -325,8 +382,47 @@ impl Connection {
         Ok(Event::Trailers { stream, fields })
     }
 
+    /// Fields from the server: the response, one that comes before it, or trailers.
+    fn take_answer(&mut self, stream: u32, fields: Vec<Field>, ends: bool) -> Result<Event, Fault>
+        requires { (stream ≤ self.old.streams.last) × (self.old.is_client ≡ true) }
+        ensures { TookOr 0 result self.old self.new }
+    {
+        let Some(mut one) = self.streams.get(stream) else {
+            if self.has_forgotten(stream) {
+                return Ok(Event::Nothing);
+            }
+            return Err(Fault::OfConnection(STREAM_CLOSED));
+        };
+        if one.part == Part::Body {
+            return self.take_trailers(stream, fields, ends);
+        }
+        let Some(status) = message::check_response(&fields) else {
+            return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
+        };
+        if status.is_interim {
+            one.take_interim(ends)?;
+            self.keep(one);
+            return Ok(Event::Interim { stream, fields });
+        }
+        one.take_response(status, ends)?;
+        self.keep(one);
+        Ok(Event::Response { stream, fields, ends })
+    }
+
+    fn take_goaway(&mut self, last: u32, code: u32) -> Event
+        ensures { Took 0 result self.old self.new }
+    {
+        // A client only refuses streams that a server would begin, which it never does (6.8).
+        if !self.is_client {
+            return Event::Nothing;
+        }
+        self.leaving = true;
+        self.streams.cut(last);
+        Event::Leaving { last, code }
+    }
+
     fn take_request(&mut self, stream: u32, fields: Vec<Field>, ends: bool) -> Result<Event, Fault>
-        requires { self.old.streams.last < stream }
+        requires { (self.old.streams.last < stream) × (self.old.is_client ≡ false) }
         ensures { TookOr 0 result self.old self.new }
     {
         if self.leaving || self.streams.len() >= MOST_STREAMS {
@@ -345,7 +441,7 @@ impl Connection {
             return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
         }
         let phase = phase::receive(Phase::Idle, Act::Fields(ends), stream)?;
-        self.streams.add(Stream { id: stream, phase, window: Window::new(), credit: Credit::new(START), missing });
+        self.streams.add(Stream { id: stream, phase, window: Window::new(), credit: Credit::new(START), missing, part: Part::Body });
         Ok(Event::Request { stream, fields, ends })
     }
 
@@ -413,13 +509,19 @@ impl Connection {
         ensures { TookOr 9 result self.old self.new }
     {
         let mut size = self.start;
+        let mut limit = self.limit;
+        // A server may not even say that it would push (8.4).
+        let most_push = if self.is_client { 0 } else { 1 };
         let mut at = 0;
         while entries.len() - at >= 6 {
             let name = entries[at] as u32 * 256 + entries[at + 1] as u32;
             let value = frame::word_at(entries, at + 2);
             at += 6;
-            if name == 2 && value > 1 {
+            if name == 2 && value > most_push {
                 return Err(Fault::OfConnection(PROTOCOL_ERROR));
+            }
+            if name == 3 {
+                limit = least(value, MOST_STREAMS as u32);
             }
             if name == 4 {
                 if value > crate::flow::MAX || !self.streams.all_fit(value) {
@@ -432,11 +534,16 @@ impl Connection {
             }
         }
         self.start = size;
+        self.limit = limit;
         Head { length: 0, kind: 4, flags: 1, stream: 0 }.put(&mut self.out);
         Ok(Event::Start { size })
     }
 
+    /// Whether this side may have reset the stream itself.
     fn has_forgotten(&self, stream: u32) -> bool {
+        if stream <= self.horizon {
+            return true;
+        }
         for one in &self.forgotten {
             if *one == stream {
                 return true;
@@ -469,7 +576,7 @@ impl Connection {
 
     // ---- What the program does
 
-    /// Bytes to send to the client, which it then no longer holds.
+    /// Bytes to send to the peer, which it then no longer holds.
     pub fn take_output(&mut self) -> Vec<u8>
         ensures { (result ≡ self.old.out) × (self.new.out ≡ []) }
         ensures rest {
@@ -498,7 +605,54 @@ impl Connection {
         self.streams.len()
     }
 
-    /// Sends fields on a stream: those of a response, or its trailers, which `end` it. It is false if the stream is
+    /// Whether a client may send another request now.
+    pub fn can_open(&self) -> bool
+        ensures {
+            result ≡ true → (self.now.is_client ≡ true) × (length self.now.streams.list < self.now.limit)
+            × (self.now.streams.last < 2147483646)
+        }
+    {
+        self.is_client && !self.leaving && self.failed.is_none() && self.streams.len() < self.limit as usize
+            && self.streams.last() < 0x7fff_fffe
+    }
+
+    /// Sends a request on a new stream, and gives its number. If it `ends`, it has no body. It gives none if the client
+    /// can't open a stream now, or if the fields aren't those of a request.
+    pub fn open(&mut self, fields: &[Field], ends: bool) -> Option<u32>
+        ensures {
+            elim result [
+                | Some stream ↦ Opened stream ends self.old self.new
+                    × (bytes : List ℕ) × Split stream 1 (ends_flag ends) (block_of fields.now) bytes
+                    × (self.new.out ≡ self.old.out ++ bytes)
+                | None ↦ self.new ≡ self.old
+            ]
+        }
+    {
+        if !self.can_open() || !block::are_short(fields) {
+            return None;
+        }
+        let shape = message::check_request(fields)?;
+        if shape.is_connect {
+            return None;
+        }
+        if ends && let Some(length) = shape.length && length > 0 {
+            return None;
+        }
+        let phase = phase::send(Phase::Idle, Act::Fields(ends))?;
+        // The next odd number (5.1.1).
+        let last = self.streams.last();
+        let stream = last + 1 + last % 2;
+        let part = if shape.is_head { Part::HeadOnly } else { Part::Head };
+        self.streams.add(Stream { id: stream, phase, window: Window::new(), credit: Credit::new(START), missing: None, part });
+        // So however many requests a server refuses, that alone never ends the connection.
+        if self.patience < PATIENCE {
+            self.patience += 1;
+        }
+        put_fields(&mut self.out, stream, fields, ends);
+        Some(stream)
+    }
+
+    /// Sends fields on a stream that is open: those of a response, or its trailers, which `end` it. It is false if the stream is
     /// gone, if this side has ended it, or if a name or value has 2^28 bytes or more.
     pub fn send_fields(&mut self, stream: u32, fields: &[Field], ends: bool) -> bool
         ensures {
@@ -572,12 +726,16 @@ impl Connection {
         put_reset(&mut self.out, stream, code);
     }
 
-    /// The program has consumed this much of a body, so the client may send as much again.
+    /// The program has consumed this much of a body, so the peer may send as much again.
     pub fn consumed(&mut self, stream: u32, count: usize)
         ensures { held self.new.credit ≡ held self.old.credit - count }
         ensures phases {
             (self.new.streams.last ≡ self.old.streams.last)
             × ((id : ℕ) → phase_in self.new.streams id ≡ phase_in self.old.streams id)
+        }
+        ensures waits {
+            (id : ℕ) → (waits_in self.new.streams id ≡ waits_in self.old.streams id)
+            × (at self.old.streams.list id ≡ None → at self.new.streams.list id ≡ None)
         }
         ensures others { OnlyAt stream self.old.streams self.new.streams }
         ensures rest {
@@ -588,7 +746,7 @@ impl Connection {
         self.give_back(count);
         if let Some(mut one) = self.streams.get(stream) {
             let by = one.credit.consume(count);
-            // The client sends no more on a stream that it has ended.
+            // The peer sends no more on a stream that it has ended.
             if by > 0 && one.phase != Phase::HalfClosedRemote {
                 put_window_update(&mut self.out, stream, by);
             }
@@ -620,7 +778,7 @@ impl Connection {
         self.patience = if count < PATIENCE - self.patience { self.patience + count } else { PATIENCE };
     }
 
-    /// Tells the client to begin no more streams here (6.8). Those that are open go on.
+    /// Tells the peer to begin no more streams here, and opens none itself (6.8). Those that are open go on.
     pub fn leave(&mut self)
         ensures {
             (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
@@ -629,7 +787,8 @@ impl Connection {
     {
         if !self.leaving && self.failed.is_none() {
             self.leaving = true;
-            put_goaway(&mut self.out, self.streams.last(), NO_ERROR);
+            let last = self.last_of_peer();
+            put_goaway(&mut self.out, last, NO_ERROR);
         }
     }
 

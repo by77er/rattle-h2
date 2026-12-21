@@ -1,13 +1,13 @@
 -- The whole life of a connection, as everything that was done with it.
-from Rattle.h2_core.specs.Connections use Sent, SentData, SameWindow, Took, energy
+from Rattle.h2_core.specs.Connections use Opened, Sent, SentData, SameWindow, Took, energy
 from Rattle.h2_core.specs.Phases use Receives, Sends
-from Rattle.h2_core.specs.Streams use AllLive, Between, phase_in
+from Rattle.h2_core.specs.Streams use AllLive, Between, at, phase_in, waits_in
 from Rattle.h2_core.types use
-    Abort, Closed, Fields, Gone, Idle, Request, Room, connection-Connection as Connection, connection-Event as Event,
+    Abort, Bytes, Closed, Fields, Gone, Idle, Request, Response, Room, Trailers, connection-Connection as Connection, connection-Event as Event,
     phase-Act as Act, phase-Phase as Phase
-from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use None, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bool use eqb
-from std.Bool use Bool, cond
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 
 pub data Done : Type 0 where
@@ -15,6 +15,8 @@ pub data Done : Type 0 where
   took : Event → Done
   -- `send_data`, which sent this many of these bytes in one frame.
   sent_data : (id count : ℕ) → (bytes : List ℕ) → (ends : Bool) → Done
+  -- `open`, by which a client sends a request.
+  opened : (id : ℕ) → (ends : Bool) → Done
   -- `send_fields` and `reset`.
   sent_fields : (id : ℕ) → (ends : Bool) → Done
   sent_reset : (id : ℕ) → Done
@@ -29,10 +31,13 @@ Does (took event) old new = Took 64 event old new
 Does (sent_data id count bytes ends) old new = SentData id count bytes ends old new
 Does (sent_fields id ends) old new = Sent id (Fields ends) old new × (new.window ≡ old.window)
 Does (sent_reset id) old new = Sent id Abort old new × (new.window ≡ old.window)
+Does (opened id ends) old new = Opened id ends old new
 Does (forgave count) old new =
-    (new.streams ≡ old.streams) × (new.window ≡ old.window) × (energy new ≤ energy old + count)
+    (new.streams ≡ old.streams) × (new.is_client ≡ old.is_client) × (new.window ≡ old.window) × (energy new ≤ energy old + count)
 Does other old new =
-    ((id : ℕ) → phase_in new.streams id ≡ phase_in old.streams id) × (new.window ≡ old.window) × (energy new ≤ energy old)
+    ((id : ℕ) → phase_in new.streams id ≡ phase_in old.streams id) × (new.streams.last ≡ old.streams.last)
+    × ((id : ℕ) → waits_in new.streams id ≡ waits_in old.streams id) × (new.is_client ≡ old.is_client)
+    × ((id : ℕ) → at old.streams.list id ≡ None → at new.streams.list id ≡ None) × (new.window ≡ old.window) × (energy new ≤ energy old)
 
 -- What holds of every connection between two calls.
 abbrev pub Sound : Connection → Type 0
@@ -73,6 +78,31 @@ abbrev pub forgiven : Done → ℕ
 forgiven (forgave count) = count
 forgiven _ = 0
 
+abbrev pub openings : Done → ℕ
+openings (opened _ _) = 1
+openings _ = 0
+
+-- Final responses on this stream, and what may only come after one.
+abbrev pub answers : (id : ℕ) → Done → ℕ
+answers id (took (Response its _ _)) = cond (eqb id its) 1 0
+answers _ _ = 0
+
+abbrev pub bodies : (id : ℕ) → Done → ℕ
+bodies id (took (Bytes its _ _)) = cond (eqb id its) 1 0
+bodies id (took (Trailers its _)) = cond (eqb id its) 1 0
+bodies _ _ = 0
+
+-- The numbers of the streams that were opened are odd, and go up from above this one.
+unfoldable pub Rising : (above : ℕ) → List Done → Type 0
+Rising above [] = Unit {0}
+Rising above (opened id _ ∷ later) = (above < id) × (id % 2 ≡ 1) × Rising id later
+Rising above (took _ ∷ later) = Rising above later
+Rising above (sent_data _ _ _ _ ∷ later) = Rising above later
+Rising above (sent_fields _ _ ∷ later) = Rising above later
+Rising above (sent_reset _ ∷ later) = Rising above later
+Rising above (forgave _ ∷ later) = Rising above later
+Rising above (other ∷ later) = Rising above later
+
 -- One step along the RFC's diagram. A client that begins a stream closes the idle ones below it (5.1.1).
 pub data Edge : (old new : Phase) → Type 0 where
   received : {old new : Phase} (act : Act) → Receives old act new → Edge old new
@@ -90,13 +120,28 @@ abbrev pub NeverSendsTooMuch : Type 0
 NeverSendsTooMuch = (old new : Connection) (life : List Done) → Begins old → Life life old new
     → all bytes_sent life ≤ 65535 + all bytes_granted life
 
--- A client that opens streams and resets them can do it 200 times, and once more for each request that it lets finish
+-- Of a server: a client that opens streams and resets them can do it 200 times, and once more for each request that it lets finish
 -- and each that the program forgives.
 abbrev pub EndsEarlyBounded : Type 0
-EndsEarlyBounded = (old new : Connection) (life : List Done) → Begins old → Life life old new
+EndsEarlyBounded = (old new : Connection) (life : List Done) → Begins old → old.is_client ≡ false → Life life old new
     → 2 * all early_ends life ≤ 200 + all requests life + all forgiven life
 
 -- Every stream that there could be only goes along the RFC's diagram.
 abbrev pub FollowsTheDiagram : Type 0
 FollowsTheDiagram = (old new : Connection) (life : List Done) → Sound old → Life life old new
     → (id : ℕ) → Path (phase_in old.streams id) (phase_in new.streams id)
+
+-- Of a client: no request ever has the number of an earlier one, not even after a GOAWAY or a reset (5.1.1).
+abbrev pub NumbersRise : Type 0
+NumbersRise = (old new : Connection) (life : List Done) → Life life old new → Rising old.streams.last life
+
+-- Of a client: once a request has had its response, no second one is ever given for it.
+abbrev pub AnsweredOnce : Type 0
+AnsweredOnce = (next new : Connection) (id : ℕ) (life : List Done)
+    → waits_in next.streams id ≡ false → id ≤ next.streams.last → Life life next new
+    → all (answers id) life ≡ 0
+
+-- Of a client: until a request has had its response, no body and no trailers are given for it.
+abbrev pub AnswerComesFirst : Type 0
+AnswerComesFirst = (old next new : Connection) (id : ℕ) (ends : Bool) (life : List Done)
+    → Opened id ends old next → Life life next new → all (answers id) life ≡ 0 → all (bodies id) life ≡ 0

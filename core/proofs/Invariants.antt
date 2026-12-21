@@ -1,6 +1,6 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.h2_core.crate.given use hpack-block-are_short-given, connection-impl-Connection-take_settings-given, connection-put_fields-given, hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, streams-impl-Streams-all_fit-given, streams-impl-Streams-place-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
+from Rattle.h2_core.crate.given use hpack-block-are_short-given, connection-impl-Connection-take_settings-given, connection-put_fields-given, hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, streams-impl-Streams-all_fit-given, streams-impl-Streams-cut-given, streams-impl-Streams-place-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
 from Rattle.h2_core.specs.Connections use Split, ends_flag
 from Rattle.h2_core.specs.Bits use bits, low_bits
 from Rattle.h2_core.specs.Numbers use later_of, number_of
@@ -8,7 +8,7 @@ from Rattle.h2_core.specs.Huffman use bytes_fed, coded, ones, start
 from Rattle.h2_core.specs.Blocks use AreShort, block, block_of, lines_of
 from Rattle.h2_core.specs.Streams use AllFit, at
 from Rattle.h2_core.specs.Tables use all_sizes, evicted
-from RattleGenerated.Prelude use Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use None, Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bool use eqb
 from native.List use drop, length
 from std.Bool use cond
@@ -91,10 +91,22 @@ streams-impl-Streams-all_fit = record {
   loop-one = λ now. AllFit now.args.start now.one-iterator → AllFit now.args.start now.args.self.now.list;
 }
 
+-- What is left has all streams up to `last` as they were, and perhaps some above.
+abbrev pub streams-impl-Streams-cut {𝓁} : streams-impl-Streams-cut-given {𝓁, _}
+streams-impl-Streams-cut = record {
+  loop-self = λ now.
+      ((id : ℕ) → id ≤ now.args.last → at now.self.old.list id ≡ at now.args.self.old.list id)
+      × ((id : ℕ) → (at now.self.old.list id ≡ at now.args.self.old.list id) ⊎ (at now.self.old.list id ≡ None))
+      × (now.self.old.last ≡ now.args.self.old.last)
+      × (length now.self.old.list ≤ length now.args.self.old.list)
+      × ((start : ℕ) → AllFit start now.args.self.old.list → AllFit start now.self.old.list);
+  loop-self-measure = λ now. length now.self.list;
+}
+
 abbrev pub connection-impl-Connection-take_settings {𝓁} : connection-impl-Connection-take_settings-given {𝓁, _}
 connection-impl-Connection-take_settings = record {
   loop-entries = λ now.
-      (now.at ≤ length now.args.entries.now) × (now.size ≤ 2147483647) × AllFit now.size now.args.self.old.streams.list;
+      (now.at ≤ length now.args.entries.now) × (now.limit ≤ 100) × (now.size ≤ 2147483647) × AllFit now.size now.args.self.old.streams.list;
   loop-entries-measure = λ now. length now.entries - now.at;
 }
 

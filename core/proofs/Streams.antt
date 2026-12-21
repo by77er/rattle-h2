@@ -4,7 +4,7 @@ from Rattle.h2_core.crate.needs {𝓁} use
     streams-impl-Streams-add-invariant_of-self-goal, streams-impl-Streams-add-returns-clause-fit-goal,
     streams-impl-Streams-add-returns-goal, streams-impl-Streams-all_fit-loop-one-preserved-goal,
     streams-impl-Streams-all_fit-returns-goal, streams-impl-Streams-get-in_bounds-value-goal,
-    streams-impl-Streams-get-returns-goal, streams-impl-Streams-new-invariant_of-result-goal,
+    streams-impl-Streams-cut-returns-goal, streams-impl-Streams-get-returns-goal, streams-impl-Streams-new-invariant_of-result-goal,
     streams-impl-Streams-pass-invariant_of-self-goal, streams-impl-Streams-place-loop-place-preserved-goal,
     streams-impl-Streams-place-returns-goal, streams-impl-Streams-put-remove_at-requires-goal,
     streams-impl-Streams-remove-remove_at-requires-goal, streams-impl-Streams-remove_at-invariant_of-self-goal,
@@ -14,8 +14,9 @@ from Rattle.h2_core.crate.needs {𝓁} use
 from Rattle.h2_core.crate.proofs.Rules use lists
 from Rattle.h2_core.crate.proofs.StreamLaws use
     added_at, added_between, added_fits, added_live, at_its_place, in_list, longer, none_above, one_dropped, put_at,
-    put_between, put_fits, put_live, without_at, without_between, without_fits, without_live
+    put_between, put_fits, put_live, up_to_its_end, without_at, without_between, without_fits, without_live
 from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, at
+from Rattle.h2_core.types use stream-Stream as Stream
 
 pub streams-impl-Streams-new-invariant_of-result : streams-impl-Streams-new-invariant_of-result-goal
 unfolding Between AllLive
@@ -95,3 +96,11 @@ streams-impl-Streams-all_fit-loop-one-preserved known = grind (lists)
 pub streams-impl-Streams-all_fit-returns : streams-impl-Streams-all_fit-returns-goal
 unfolding AllFit
 streams-impl-Streams-all_fit-returns known = grind (lists)
+
+pub streams-impl-Streams-cut-returns : streams-impl-Streams-cut-returns-goal
+unfolding at
+streams-impl-Streams-cut-returns known = λ id.
+    let left = known.loop-self.self in
+    let same = known.loop-self.invariant.0 id in
+    let either = known.loop-self.invariant.1 id in
+    grind (lists, same, either, up_to_its_end 0 left.last left.list, λ (one : Stream). none_above 0 one.id left.list id)

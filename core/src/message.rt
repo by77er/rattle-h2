@@ -1,4 +1,4 @@
-//! What the fields of a request have to be (RFC 9113, 8.2 and 8.3).
+//! What the fields of a message have to be (RFC 9113, 8.2 and 8.3).
 
 use crate::hpack::table::Field;
 use std::vec::Vec;
@@ -64,6 +64,8 @@ fn number(value: &[u8]) -> Option<u64> {
 pub struct Shape {
     /// The length of the body, if it's given.
     pub length: Option<u64>,
+    pub is_head: bool,
+    pub is_connect: bool,
 }
 
 /// Looks at the fields of a request. It gives none if they are malformed.
@@ -112,10 +114,69 @@ pub fn check_request(fields: &[Field]) -> Option<Shape> {
     } else {
         scheme && path.is_some_and(|path| path.len() > 0)
     };
-    if method.len() > 0 && is_whole { Some(Shape { length }) } else { None }
+    if method.len() == 0 || !is_whole {
+        return None;
+    }
+    Some(Shape { length, is_head: method == b"HEAD", is_connect: method == b"CONNECT" })
 }
 
-/// Whether these can be the trailers of a request. They have no pseudo-header fields.
+/// What a response's fields say about the response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    /// From 100 to 199, so that another response follows.
+    pub is_interim: bool,
+    /// 204 and 304, which have no body, whatever length they give (RFC 9110, 6.4.1).
+    pub is_empty: bool,
+    /// The length of the body, if it's given.
+    pub length: Option<u64>,
+}
+
+/// Looks at the fields of a response. It gives none if they are malformed.
+pub fn check_response(fields: &[Field]) -> Option<Status> {
+    let mut status: Option<u32> = None;
+    let mut plain = false;
+    let mut length = None;
+    for field in fields {
+        let name = &field.name[..];
+        if name.len() > 0 && name[0] == b':' {
+            if plain || name != b":status" || status.is_some() {
+                return None;
+            }
+            status = Some(status_code(&field.value)?);
+        } else {
+            plain = true;
+            if !is_plain(field) {
+                return None;
+            }
+            if name == b"content-length" {
+                let given = number(&field.value)?;
+                if let Some(earlier) = length && earlier != given {
+                    return None;
+                }
+                length = Some(given);
+            }
+        }
+    }
+    let status = status?;
+    Some(Status { is_interim: status < 200, is_empty: status == 204 || status == 304, length })
+}
+
+/// Three digits, from 100 on. HTTP/2 has no 101 (8.6).
+fn status_code(value: &[u8]) -> Option<u32> {
+    if value.len() != 3 {
+        return None;
+    }
+    let mut code = 0u32;
+    for &octet in value {
+        if octet < b'0' || octet > b'9' || code > 99 {
+            return None;
+        }
+        code = code * 10 + (octet - b'0') as u32;
+    }
+    if code < 100 || code == 101 { None } else { Some(code) }
+}
+
+/// Whether these can be the trailers of a message. They have no pseudo-header fields.
 pub fn check_trailers(fields: &[Field]) -> bool {
     for field in fields {
         if !is_plain(field) {

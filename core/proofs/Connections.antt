@@ -1,11 +1,17 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Connections {𝓁} ⦃this_target : ThisTarget⦄ where
 from Rattle.h2_core.crate.needs {𝓁} use
-    connection-impl-Connection-new-invariant_of-result-goal,
+    connection-impl-Connection-with-invariant_of-result-goal,
     connection-impl-Connection-close-invariant_of-self-goal,
     connection-impl-Connection-over-invariant_of-self-goal,
     connection-impl-Connection-step-returns-goal,
     connection-impl-Connection-abort-returns-goal,
+    connection-impl-Connection-take_answer-keep-requires-goal,
+    connection-impl-Connection-take_answer-keep-2-requires-goal,
+    connection-impl-Connection-take_answer-returns-then-is_interim-goal,
+    connection-impl-Connection-take_answer-returns-goal,
+    connection-impl-Connection-open-returns-goal,
+    connection-impl-Connection-consumed-returns-clause-waits-goal,
     connection-impl-Connection-drop_early-returns-goal,
     connection-impl-Connection-take_trailers-keep-requires-goal,
     connection-impl-Connection-take_trailers-returns-goal,
@@ -30,7 +36,7 @@ from Rattle.h2_core.crate.needs {𝓁} use
     hpack-block-are_short-loop-field-preserved-goal,
     hpack-block-are_short-returns-goal
 from Rattle.h2_core.crate.proofs.ConnectionLaws use
-    after_error, gone_on, is_there, not_idle_received, not_idle_sent, one_more, opens_on, receives_on, sends_on
+    after_error, gone_on, is_there, not_idle_received, not_idle_sent, one_more, opens_on, opens_sent, receives_on, sends_on
 from Rattle.h2_core.crate.proofs.Rules use lists
 from Rattle.h2_core.specs.Blocks use AreShort
 from Rattle.h2_core.specs.Connections use Split, whole
@@ -38,11 +44,12 @@ from Rattle.h2_core.specs.Frames use head_bytes
 from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between
 from std.List use take-append-drop, ◌++◌
 from std.Path use subst
-from RattleGenerated.Prelude use inr, ◌≡◌
+from RattleGenerated.Prelude use None, inr, ◌≡◌
+from Rattle.h2_core.types use Fields
 
-pub connection-impl-Connection-new-invariant_of-result : connection-impl-Connection-new-invariant_of-result-goal
+pub connection-impl-Connection-with-invariant_of-result : connection-impl-Connection-with-invariant_of-result-goal
 unfolding AllFit
-connection-impl-Connection-new-invariant_of-result known =
+connection-impl-Connection-with-invariant_of-result known =
     grind (lists)
 
 pub connection-impl-Connection-over-invariant_of-self : connection-impl-Connection-over-invariant_of-self-goal
@@ -174,3 +181,35 @@ hpack-block-are_short-loop-field-preserved known = grind (lists)
 pub connection-impl-Connection-close-invariant_of-self : connection-impl-Connection-close-invariant_of-self-goal
 unfolding AllFit
 connection-impl-Connection-close-invariant_of-self known = grind (lists)
+
+pub connection-impl-Connection-take_answer-keep-requires : connection-impl-Connection-take_answer-keep-requires-goal
+connection-impl-Connection-take_answer-keep-requires known =
+    let there = is_there known.args.self.old.start known.args.self.old.streams.last known.args.stream
+        known.args.self.old.streams.list known.in-Some.field-0 in
+    (grind (lists, there, not_idle_received), (known.in-Some.field-0, grind (lists, there)), grind (lists, there))
+
+pub connection-impl-Connection-take_answer-keep-2-requires : connection-impl-Connection-take_answer-keep-2-requires-goal
+connection-impl-Connection-take_answer-keep-2-requires known =
+    let there = is_there known.args.self.old.start known.args.self.old.streams.last known.args.stream
+        known.args.self.old.streams.list known.in-Some.field-0 in
+    (grind (lists, there, not_idle_received), (known.in-Some.field-0, grind (lists, there)), grind (lists, there))
+
+pub connection-impl-Connection-take_answer-returns-then-is_interim : connection-impl-Connection-take_answer-returns-then-is_interim-goal
+connection-impl-Connection-take_answer-returns-then-is_interim known =
+    grind (lists, is_there known.args.self.old.start known.args.self.old.streams.last known.args.stream known.args.self.old.streams.list, receives_on)
+
+pub connection-impl-Connection-take_answer-returns : connection-impl-Connection-take_answer-returns-goal
+connection-impl-Connection-take_answer-returns known =
+    grind (lists, is_there known.args.self.old.start known.args.self.old.streams.last known.args.stream known.args.self.old.streams.list, receives_on)
+
+pub connection-impl-Connection-open-returns : connection-impl-Connection-open-returns-goal
+connection-impl-Connection-open-returns known =
+    grind (lists, opens_sent known.args.self.old.streams known.args.self.new.streams known.stream.result
+      (record {
+        id = known.stream.result; phase = known.in_ok-phase.field-0; window = known.new.result; credit = known.new-2.result;
+        missing = None; part = known.if-is_head.part })
+      (Fields known.args.ends))
+
+pub connection-impl-Connection-consumed-returns-clause-waits : connection-impl-Connection-consumed-returns-clause-waits-goal
+connection-impl-Connection-consumed-returns-clause-waits known =
+    grind (lists, is_there known.args.self.old.start known.args.self.old.streams.last known.args.stream known.args.self.old.streams.list)

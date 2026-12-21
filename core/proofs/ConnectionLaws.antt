@@ -86,13 +86,24 @@ opens_on old new id one act between fresh now is =
     subst (λ phase. Receives phase act (phase_in new id)) was
       (subst (Receives Idle act) will ((follows_received Idle one.phase act id).0 is))
 
+-- The same for a stream that this side opens.
+pub opens_sent : (old new : Streams) (id : ℕ) (one : Stream) (act : Act) → Between 0 old.list old.last → old.last < id
+    → at new.list id ≡ Some one → after_sending Idle act ≡ Some one.phase
+    → (phase_in old id ≡ Idle) × Sends (phase_in old id) act (phase_in new id)
+opens_sent old new id one act between fresh now is =
+    let was : Idle ≡ phase_in old id = grind (none_above 0 old.last old.list id between fresh, fresh) in
+    let will : one.phase ≡ phase_in new id = grind only now in
+    ( sym was
+    , subst (λ phase. Sends phase act (phase_in new id)) was
+        (subst (Sends Idle act) will ((follows_sent Idle one.phase act).0 is)) )
+
 -- A frame that was wrong changes nothing that shows, so what follows it is all that happened.
 pub after_error : (first second : ℕ) (event : Event) (old middle new : Connection) → Ending event
     → Took first Nothing old middle → Took second event middle new → Took (first + second) event old new
-after_error first second (Gone id code) old middle new ending before (((one, there), (receives, others, more, same_window)), less, held, tired) =
+after_error first second (Gone id code) old middle new ending before (((one, there), (receives, others, more, same_window), gone), less, held, tired) =
     let same : phase_in middle.streams id ≡ phase_in old.streams id = grind only (there, before) in
     ( ( (one, grind only (there, before))
-      , ( subst (λ phase. Receives phase Abort (phase_in new.streams id)) same receives, grind (others, before), grind (more, before), grind (same_window, before)) )
+      , ( subst (λ phase. Receives phase Abort (phase_in new.streams id)) same receives, grind (others, before), grind (more, before), grind (same_window, before)), gone )
     , grind (less, before), grind (held, before), grind (tired, before))
 after_error first second event old middle new ending before after = grind (ending, before, after)
 

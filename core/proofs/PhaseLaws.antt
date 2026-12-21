@@ -47,8 +47,8 @@ received Closed new Credit stream is = subst (Receives Closed Credit) (grind is)
 received Closed new Rank stream is = subst (Receives Closed Rank) (grind is) ranks
 
 sent : (old new : Phase) (act : Act) → after_sending old act ≡ Some new → Sends old act new
-sent Idle new (Fields false) is = absurd (grind is)
-sent Idle new (Fields true) is = absurd (grind is)
+sent Idle new (Fields false) is = subst (Sends Idle (Fields false)) (grind is) opens
+sent Idle new (Fields true) is = subst (Sends Idle (Fields true)) (grind is) opens_and_ends
 sent Idle new (Content false) is = absurd (grind is)
 sent Idle new (Content true) is = absurd (grind is)
 sent Idle new Abort is = absurd (grind is)
@@ -99,6 +99,8 @@ is_received old _ _ stream (credits begun) = grind (begun)
 is_received old _ _ stream ranks = grind
 
 is_sent : (old new : Phase) (act : Act) → Sends old act new → after_sending old act ≡ Some new
+is_sent _ _ _ opens = refl
+is_sent _ _ _ opens_and_ends = refl
 is_sent _ _ _ (goes_on (fields _)) = refl
 is_sent _ _ _ (goes_on (content _)) = refl
 is_sent _ _ _ (ends_its_part (fields _)) = refl

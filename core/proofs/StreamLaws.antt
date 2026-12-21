@@ -3,7 +3,7 @@ from Prim.Native.Nat use suc, zero
 from Rattle.h2_core.specs.Flow use room
 from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, IsLive, at
 from Rattle.h2_core.types use stream-Stream as Stream
-from RattleGenerated.Prelude use None, Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use None, Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 from native.Bool use eqb
 from native.List use drop, get_elem?, length, set, take
 from std.Bool use cond
@@ -166,3 +166,14 @@ pub fits_at : (start : ℕ) (list : List Stream) (id : ℕ) (one : Stream) → A
 unfolding AllFit at
 fits_at start [] id one fit is = absurd (grind only is)
 fits_at start (first ∷ list) id one fit is = grind (fits_at start list id one fit.1)
+
+-- ---- Taking the highest ones out
+
+-- The one at the end has the highest number.
+pub up_to_its_end : (above last : ℕ) (list : List Stream) (one : Stream) → Between above list last
+    → get_elem? list (length list - 1) ≡ Some one → Between above list one.id
+unfolding Between
+up_to_its_end above last [] one between is = absurd (grind only is)
+up_to_its_end above last (first ∷ []) one between is = grind (between, is)
+up_to_its_end above last (first ∷ second ∷ list) one between is =
+    (between.0, up_to_its_end first.id last (second ∷ list) one between.1 (grind only is))

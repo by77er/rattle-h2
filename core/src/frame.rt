@@ -28,7 +28,8 @@ pub enum Frame<'a> {
     SettingsAck,
     Ping { data: &'a [u8] },
     PingAck,
-    GoAway,
+    /// The highest stream that the peer may have done anything with, and why it leaves.
+    GoAway { last: u32, code: u32 },
     /// Of the connection, if the stream is 0.
     WindowUpdate { stream: u32, by: u32 },
     Continuation { stream: u32, is_whole: bool, block: &'a [u8] },
@@ -169,7 +170,7 @@ pub fn read<'a>(head: Head, payload: &'a [u8]) -> Result<Frame<'a>, Fault>
             }
             Ok(Frame::Settings { entries: payload })
         }
-        // A client can't push (8.4).
+        // A client can't push, and this one doesn't let its server push (8.4).
         5 => Err(PROTOCOL),
         6 => {
             if stream != 0 {
@@ -184,7 +185,7 @@ pub fn read<'a>(head: Head, payload: &'a [u8]) -> Result<Frame<'a>, Fault>
             if stream != 0 {
                 return Err(PROTOCOL);
             }
-            if payload.len() < 8 { Err(SIZE) } else { Ok(Frame::GoAway) }
+            if payload.len() < 8 { Err(SIZE) } else { Ok(Frame::GoAway { last: word_at(payload, 0) % 0x8000_0000, code: word_at(payload, 4) }) }
         }
         8 => {
             if payload.len() != 4 {

@@ -30,7 +30,7 @@ pub enum Act {
     Rank,
 }
 
-/// The state after a frame from the client, or the error that the RFC asks for.
+/// The state after a frame from the peer, or the error that the RFC asks for.
 pub fn receive(phase: Phase, act: Act, stream: u32) -> Result<Phase, Fault>
     ensures { result ≡ after_receiving phase act stream }
 {
@@ -58,6 +58,7 @@ pub fn send(phase: Phase, act: Act) -> Option<Phase>
 {
     match (phase, act) {
         (_, Act::Rank) => Some(phase),
+        (Phase::Idle, Act::Fields(ends)) => Some(if ends { Phase::HalfClosedLocal } else { Phase::Open }),
         (Phase::Idle | Phase::Closed, _) => None,
         (_, Act::Abort) => Some(Phase::Closed),
         (_, Act::Credit) => Some(phase),

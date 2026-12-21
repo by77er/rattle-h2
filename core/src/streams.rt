@@ -3,7 +3,7 @@
 ghost { from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, IsLive, at, kept };
 ghost { from Rattle.h2_core.specs.Flow use room };
 ghost { from Rattle.h2_core.types use Idle, stream-Stream as Stream };
-ghost { from native.Bool use eqb };
+ghost { from native.Bool use eqb, leb };
 ghost { from native.List use get_elem? };
 ghost { from std.Bool use cond };
 
@@ -15,7 +15,7 @@ use std::vec::Vec;
 #[derive(Drop)]
 pub struct Streams {
     list: Vec<Stream>,
-    /// The highest stream that the client has begun.
+    /// The highest stream that has begun. All of them are the client's.
     last: u32,
     ghost sound: { Between 0 list last × AllLive list },
 }
@@ -149,6 +149,18 @@ impl Streams {
     {
         self.last = one.id;
         self.list.push(one);
+    }
+
+    /// Removes every stream above this one.
+    pub fn cut(&mut self, last: u32)
+        ensures { (id : ℕ) → at self.new.list id ≡ cond (leb id last) (at self.old.list id) None }
+        ensures last { self.new.last ≡ self.old.last }
+        ensures len { length self.new.list ≤ length self.old.list }
+        ensures fit { (start : ℕ) → AllFit start self.old.list → AllFit start self.new.list }
+    {
+        while self.list.len() > 0 && self.list[self.list.len() - 1].id > last {
+            self.remove_at(self.list.len() - 1);
+        }
     }
 
     /// Whether every window would be small enough if windows started with this size.

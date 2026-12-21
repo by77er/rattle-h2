@@ -1,10 +1,10 @@
 -- The open streams of a connection, seen as what is at each number.
 from Rattle.h2_core.specs.Flow use room
 from Rattle.h2_core.specs.Phases use Receives, Sends, after_receiving
-from Rattle.h2_core.types use Closed, HalfClosedLocal, HalfClosedRemote, Idle, Open, fault-Fault as Fault, phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
+from Rattle.h2_core.types use Body, Head, HeadOnly, stream-Part as Part, Closed, HalfClosedLocal, HalfClosedRemote, Idle, Open, fault-Fault as Fault, phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ⊤
 from native.Bool use eqb, leb
-from std.Bool use cond
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 
 unfoldable pub at : List Stream → (id : ℕ) → Option Stream
@@ -42,6 +42,19 @@ phase_or None last id = cond (leb id last) Closed Idle
 
 abbrev pub phase_in : Streams → (id : ℕ) → Phase
 phase_in streams id = phase_or (at streams.list id) streams.last id
+
+-- Whether a client still waits for the response to its request here.
+abbrev pub is_head : Part → Bool
+is_head Head = true
+is_head HeadOnly = true
+is_head Body = false
+
+abbrev pub waits : Option Stream → Bool
+waits (Some one) = is_head one.part
+waits None = false
+
+abbrev pub waits_in : Streams → (id : ℕ) → Bool
+waits_in streams id = waits (at streams.list id)
 
 -- One step along the RFC's diagram. A stream that the client skipped goes from idle to closed at once.
 pub data Edge : Phase → Phase → Type 0 where

@@ -103,7 +103,8 @@ ping_frame head payload =
       (cond (eqb (length payload) 8) (Ok (cond (has 1 head.flags) PingAck (Ping (record { now = payload })))) (Err frame_size))
 
 abbrev pub goaway_frame : Head → List ℕ → Result Frame Fault
-goaway_frame head payload = on_no_stream head (cond (ltb (length payload) 8) (Err frame_size) (Ok GoAway))
+goaway_frame head payload = on_no_stream head (cond (ltb (length payload) 8) (Err frame_size)
+    (Ok (GoAway (first_word payload % 2147483648) (word (get_or payload 4 0) (get_or payload 5 0) (get_or payload 6 0) (get_or payload 7 0)))))
 
 abbrev pub window_frame : Head → List ℕ → Result Frame Fault
 window_frame head payload =
