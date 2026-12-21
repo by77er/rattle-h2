@@ -12,7 +12,10 @@ spec=$1 port=${2:-7008} out=$(mktemp -d)
 "$spec" -p "$port" -P / --timeout 1 generic http2/6.9 http2/6.9.1 http2/6.9.2 > "$out/bodies" &
 "$spec" -p "$port" -P /slow --timeout 1 http2/5.1.2 > "$out/streams" &
 wait
-for part in all bodies streams; do echo "$part: $(grep -a 'tests,' "$out/$part")"; done
+for part in all bodies streams; do
+    summary=$(grep -a 'tests,' "$out/$part") || { echo "h2spec didn't run: $(head -c 300 "$out/$part")"; exit 1; }
+    echo "$part: $summary"
+done
 failed=$(cat "$out"/bodies "$out"/streams "$out"/all | tr '\r' '\n' | grep -a '×' | sed 's/^.*× [0-9]*: //' | sort -u \
     | grep -v 'HEADERS frame that depends on itself\|PRIORITY frame that depend on itself')
 if grep -aq '1 passed' "$out/streams"; then
