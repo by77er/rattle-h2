@@ -523,8 +523,10 @@ impl Connection {
     pub fn send_data(&mut self, stream: u32, data: &[u8], ends: bool) -> Option<usize>
         ensures {
             elim result [
-                | Some count ↦ ((count ≡ 0) × (self.new ≡ self.old))
-                    ⊎ SentData stream count data.now (ends && eqb count (length data.now)) self.old self.new
+                | Some count ↦
+                    ((count ≡ 0) × ((ends && eqb count (length data.now)) ≡ false) × (self.new ≡ self.old))
+                    ⊎ (((0 < count) ⊎ ((ends && eqb count (length data.now)) ≡ true))
+                      × SentData stream count data.now (ends && eqb count (length data.now)) self.old self.new)
                 | None ↦ self.new ≡ self.old
             ]
         }

@@ -1,0 +1,27 @@
+-- What the server keeps for the requests that are being answered, seen as what is there for each stream.
+from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌≡◌, ⊤
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+unfoldable pub box_at : List Mailbox → (id : ℕ) → Option Mailbox
+box_at [] _ = None
+box_at (one ∷ later) id = cond (eqb id one.stream) (Some one) (box_at later id)
+
+unfoldable pub Distinct : List Mailbox → Type 0
+Distinct [] = ⊤
+Distinct (one ∷ later) = (box_at later one.stream ≡ None) × Distinct later
+
+-- How many bytes there are in all.
+unfoldable pub kept : List Mailbox → ℕ
+kept [] = 0
+kept (one ∷ later) = length one.body + kept later
+
+-- The same but for who waits to send.
+abbrev pub SameBut : (old new : Option Mailbox) → Type 0
+SameBut None new = new ≡ None
+SameBut (Some old) new =
+    (one : Mailbox) × (new ≡ Some one) × (one.stream ≡ old.stream) × (one.body ≡ old.body)
+    × (one.trailers ≡ old.trailers) × (one.has_ended ≡ old.has_ended) × (one.reset ≡ old.reset)

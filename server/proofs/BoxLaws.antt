@@ -1,0 +1,97 @@
+-- The requests, as a list and as what is there for each stream.
+from Prim.Native.Nat use suc, zero
+from Rattle.rattle_h2.specs.Boxes use Distinct, SameBut, box_at, kept
+from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl
+
+pub one_dropped : (list : List Mailbox) (place : ℕ) (one : Mailbox) (id : ℕ) → get_elem? list place ≡ Some one
+    → box_at (drop place list) id ≡ cond (eqb id one.stream) (Some one) (box_at (drop (place + 1) list) id)
+unfolding box_at
+one_dropped [] place one id is = grind only is
+one_dropped (_ ∷ list) zero one id is = grind
+one_dropped (_ ∷ list) (suc place) one id is = grind only (one_dropped list place one id is)
+
+pub at_its_place : (list : List Mailbox) (place : ℕ) (one : Mailbox) → Distinct list → get_elem? list place ≡ Some one
+    → box_at list one.stream ≡ Some one
+unfolding Distinct box_at
+at_its_place [] place one distinct is = grind only is
+at_its_place (_ ∷ list) zero one distinct is = grind
+at_its_place (first ∷ list) (suc place) one distinct is = grind (at_its_place list place one distinct.1 is, distinct)
+
+abbrev pub without : List Mailbox → (place : ℕ) → List Mailbox
+without list place = take place list ++ drop (place + 1) list
+
+pub without_at : (list : List Mailbox) (place : ℕ) (old : Mailbox) (id : ℕ) → Distinct list
+    → get_elem? list place ≡ Some old → box_at (without list place) id ≡ cond (eqb id old.stream) None (box_at list id)
+unfolding Distinct box_at
+without_at [] place old id distinct is = grind only is
+without_at (first ∷ list) zero old id distinct is = grind (distinct)
+without_at (first ∷ list) (suc place) old id distinct is =
+    grind (without_at list place old id distinct.1 is, at_its_place list place old distinct.1 is, distinct)
+
+pub without_distinct : (list : List Mailbox) (place : ℕ) (old : Mailbox) → Distinct list → get_elem? list place ≡ Some old
+    → Distinct (without list place)
+unfolding Distinct box_at
+without_distinct [] place old distinct is = grind only is
+without_distinct (first ∷ list) zero old distinct is = grind (distinct)
+without_distinct (first ∷ list) (suc place) old distinct is =
+    grind (without_distinct list place old distinct.1 is, without_at list place old first.stream distinct.1 is, distinct)
+
+pub without_kept : (list : List Mailbox) (place : ℕ) (old : Mailbox) → get_elem? list place ≡ Some old
+    → kept (without list place) + length old.body ≡ kept list
+unfolding kept
+without_kept [] place old is = grind only is
+without_kept (_ ∷ list) zero old is = grind
+without_kept (_ ∷ list) (suc place) old is = grind (without_kept list place old is)
+
+pub put_at : (list : List Mailbox) (place : ℕ) (one old : Mailbox) (id : ℕ) → Distinct list
+    → get_elem? list place ≡ Some old → one.stream ≡ old.stream
+    → box_at (set list place one) id ≡ cond (eqb id one.stream) (Some one) (box_at list id)
+unfolding Distinct box_at
+put_at [] place one old id distinct is same = grind only is
+put_at (_ ∷ list) zero one old id distinct is same = grind
+put_at (first ∷ list) (suc place) one old id distinct is same =
+    grind (put_at list place one old id distinct.1 is same, at_its_place list place old distinct.1 is, distinct)
+
+pub put_distinct : (list : List Mailbox) (place : ℕ) (one old : Mailbox) → Distinct list
+    → get_elem? list place ≡ Some old → one.stream ≡ old.stream → Distinct (set list place one)
+unfolding Distinct box_at
+put_distinct [] place one old distinct is same = grind only is
+put_distinct (_ ∷ list) zero one old distinct is same = grind (distinct)
+put_distinct (first ∷ list) (suc place) one old distinct is same =
+    grind (put_distinct list place one old distinct.1 is same, put_at list place one old first.stream distinct.1 is same,
+      at_its_place list place old distinct.1 is, distinct)
+
+pub put_kept : (list : List Mailbox) (place : ℕ) (one old : Mailbox) → get_elem? list place ≡ Some old
+    → one.body ≡ old.body → kept (set list place one) ≡ kept list
+unfolding kept
+put_kept [] place one old is same = grind only is
+put_kept (_ ∷ list) zero one old is same = grind
+put_kept (_ ∷ list) (suc place) one old is same = grind (put_kept list place one old is same)
+
+pub added_at : (list : List Mailbox) (one : Mailbox) (id : ℕ) → box_at list one.stream ≡ None
+    → box_at (list ++ [ one ]) id ≡ cond (eqb id one.stream) (Some one) (box_at list id)
+unfolding box_at
+added_at [] one id new = refl
+added_at (_ ∷ list) one id new = grind (added_at list one id)
+
+pub added_distinct : (list : List Mailbox) (one : Mailbox) → Distinct list → box_at list one.stream ≡ None
+    → Distinct (list ++ [ one ])
+unfolding Distinct box_at
+added_distinct [] one distinct new = grind
+added_distinct (first ∷ list) one distinct new =
+    grind (added_distinct list one distinct.1, added_at list one first.stream, distinct)
+
+pub added_kept : (list : List Mailbox) (one : Mailbox) → kept (list ++ [ one ]) ≡ kept list + length one.body
+unfolding kept
+added_kept [] one = grind
+added_kept (_ ∷ list) one = grind (added_kept list one)
+
+pub same_but : (old next new : Option Mailbox) → SameBut old next → SameBut next new → SameBut old new
+same_but None next new first second = grind (first, second)
+same_but (Some old) next new first second = grind (first, second)

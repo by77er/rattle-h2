@@ -1,0 +1,52 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rattle_h2.crate.given use
+    request-impl-Writer-bytes-given, server-impl-Server-T-poll-given,
+    boxes-impl-Boxes-end-given, boxes-impl-Boxes-has-given, boxes-impl-Boxes-take-given,
+    boxes-impl-Boxes-wake_writers-given
+from Rattle.rattle_h2.specs.Boxes use SameBut, box_at, kept
+from Rattle.rattle_h2.crate.contracts use server-impl-Server-T-poll-contract
+from Rattle.std.contracts use sync-keyed_mutex-KeyedMutex-read-Hidden
+from RattleGenerated.Prelude use ℕ, ◌-◌, ◌≡◌, ◌≤◌
+from native.List use drop, length
+
+abbrev pub boxes-impl-Boxes-has {𝓁} : boxes-impl-Boxes-has-given {𝓁, _}
+boxes-impl-Boxes-has = record {
+  loop-place = λ now.
+      (now.place ≤ length now.args.self.now.list)
+      × (box_at (drop now.place now.args.self.now.list) now.args.stream ≡ box_at now.args.self.now.list now.args.stream);
+  loop-place-measure = λ now. length now.self.list - now.place;
+}
+
+abbrev pub boxes-impl-Boxes-take {𝓁} : boxes-impl-Boxes-take-given {𝓁, _}
+boxes-impl-Boxes-take = record {
+  loop-place = λ now.
+      (now.place ≤ length now.args.self.old.list)
+      × (box_at (drop now.place now.args.self.old.list) now.args.stream ≡ box_at now.args.self.old.list now.args.stream);
+  loop-place-measure = λ now. length now.self.list - now.place;
+}
+
+abbrev pub boxes-impl-Boxes-wake_writers {𝓁} : boxes-impl-Boxes-wake_writers-given {𝓁, _}
+boxes-impl-Boxes-wake_writers = record {
+  loop-place = λ now.
+      ((stream : ℕ) → SameBut (box_at now.args.self.old.list stream) (box_at now.self.old.list stream))
+      × (kept now.self.old.list ≡ kept now.args.self.old.list) × (now.place ≤ length now.self.old.list);
+  loop-place-measure = λ now. length now.self.list - now.place;
+}
+
+abbrev pub boxes-impl-Boxes-end {𝓁} : boxes-impl-Boxes-end-given {𝓁, _}
+boxes-impl-Boxes-end = record {
+  loop-place = λ now. (kept now.self.old.list ≡ kept now.args.self.old.list) × (now.place ≤ length now.self.old.list);
+  loop-place-measure = λ now. length now.self.list - now.place;
+}
+
+abbrev pub request-impl-Writer-bytes {𝓁} : request-impl-Writer-bytes-given {𝓁, _}
+request-impl-Writer-bytes = record { loop-count = λ now. now.sent ≤ length now.args.bytes.now }
+
+abbrev pub server-impl-Server-T-poll {𝓁}
+    : ⦃the-sync-keyed_mutex-KeyedMutex-read : sync-keyed_mutex-KeyedMutex-read-Hidden {𝓁}⦄
+    → (generics : (server-impl-Server-T-poll-contract {𝓁}).Generics) → server-impl-Server-T-poll-given {𝓁, _} generics
+server-impl-Server-T-poll generics = record {
+  loop-self = λ now.
+      (now.self.old.used ≤ length now.self.old.input) × (now.self.old.written ≤ length now.self.old.output);
+}

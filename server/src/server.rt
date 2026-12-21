@@ -33,6 +33,7 @@ pub struct Server<T: Transport + Drop> {
     /// How much of `output` has been written.
     written: usize,
     over: Option<u32>,
+    ghost within: { (used ≤ length input) × (written ≤ length output) },
 }
 
 /// Lets others end a connection in good order, and tells it that time has passed.
@@ -46,7 +47,7 @@ impl Control {
     #[partial]
     #[unconfined]
     pub fn leave(&self) {
-        with(&self.state, |state, wakers| state.leave(wakers));
+        with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.leave(wakers) });
     }
 
     /// Lets this many more requests be given up early. A client that gives up more than 200 loses its connection, so a
@@ -54,7 +55,7 @@ impl Control {
     #[partial]
     #[unconfined]
     pub fn forgive(&self, count: u32) {
-        with(&self.state, |state, _| state.forgive(count));
+        with(&self.state, |state, _| total_if { ⊤ } panics_only_if { ⊥ } { state.forgive(count) });
     }
 }
 
@@ -104,13 +105,13 @@ impl<T: Transport + Drop> Server<T> {
                 self.over = Some(NO_ERROR);
                 return Poll::Ready(Some(Err(Error::Protocol(code))));
             }
-            if is_written && self.state.with(|state| state.is_done()) {
+            if is_written && self.state.with(|state| total_if { ⊤ } panics_only_if { ⊥ } { state.is_done() }) {
                 self.over = Some(NO_ERROR);
                 continue;
             }
             let state = &self.state;
             let input = &self.input[self.used..];
-            let (used, step) = with(state, |state, wakers| state.step(input, wakers));
+            let (used, step) = with(state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.step(input, wakers) });
             self.used += used;
             match step {
                 Step::Again => {}
@@ -122,14 +123,14 @@ impl<T: Transport + Drop> Server<T> {
                 Step::Over { code } => self.over = Some(code),
                 Step::Wait => match self.fill(context) {
                     Poll::Ready(Ok(0)) => {
-                        with(&self.state, |state, wakers| state.end(CANCEL, wakers));
+                        with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.end(CANCEL, wakers) });
                         self.over = Some(NO_ERROR);
                     }
                     Poll::Ready(Ok(_)) => {}
                     Poll::Ready(Err(error)) => return Poll::Ready(Some(Err(self.lose(error)))),
                     Poll::Pending => {
                         let waker = context.waker().clone();
-                        if with(&self.state, |state, wakers| state.wait_for_output(waker, wakers)) {
+                        if with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.wait_for_output(waker, wakers) }) {
                             return Poll::Pending;
                         }
                         if !is_written {
@@ -144,7 +145,7 @@ impl<T: Transport + Drop> Server<T> {
     #[partial]
     #[unconfined]
     fn lose(&mut self, error: io::Error) -> Error {
-        with(&self.state, |state, wakers| state.end(CANCEL, wakers));
+        with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.end(CANCEL, wakers) });
         self.over = Some(NO_ERROR);
         self.output.clear();
         self.written = 0;
@@ -158,7 +159,7 @@ impl<T: Transport + Drop> Server<T> {
         loop {
             if self.written >= self.output.len() {
                 self.written = 0;
-                self.output = with(&self.state, |state, wakers| state.take_output(wakers));
+                self.output = with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.take_output(wakers) });
                 if self.output.len() == 0 {
                     return Poll::Ready(Ok(()));
                 }
@@ -195,6 +196,6 @@ impl<T: Transport + Drop> Drop for Server<T> {
     #[partial]
     #[unconfined]
     fn drop(&mut self) {
-        with(&self.state, |state, wakers| state.end(CANCEL, wakers));
+        with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.end(CANCEL, wakers) });
     }
 }

@@ -1,0 +1,54 @@
+-- What a connection shares with the requests that are being answered.
+from Rattle.h2_core.specs.Connections use SameWindow, Says, Took, carried, held
+from Rattle.h2_core.specs.Streams use OnlyAt, phase_in
+from Rattle.h2_core.types use
+    Bytes, Gone, Over, Request, Trailers, connection-Connection as Connection, connection-Event as Event,
+    hpack-table-Field as Field
+from Rattle.rattle_h2.specs.Boxes use SameBut, box_at, kept
+from Rattle.rattle_h2.types use
+    End, boxes-Mailbox as Mailbox, mailbox-Part as Part, mailbox-State as State, Cut, Empty, Taken
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌≡◌, ◌⊎◌, ⊤
+from std.Bool use false, true
+from std.List use List, [], ◌++◌
+
+-- Nothing about any other request has changed.
+abbrev pub OnlyBox : (id : ℕ) → (old new : List Mailbox) → Type 0
+OnlyBox id old new = (other : ℕ) → (other ≡ id → ⊥) → box_at new other ≡ box_at old other
+
+-- What an event from the client does to the requests. What comes for one is added after what it had.
+abbrev pub Delivers : Event → (old new : List Mailbox) → Type 0
+Delivers (Request id fields ends) old new =
+    OnlyBox id old new
+    × ((box_at new id ≡ box_at old id)
+      ⊎ ((one : Mailbox) × (box_at new id ≡ Some one) × (one.body ≡ []) × (one.has_ended ≡ ends) × (one.trailers ≡ None)
+        × (one.reset ≡ None)))
+Delivers (Bytes id bytes ends) old new =
+    OnlyBox id old new
+    × ((one : Mailbox) → box_at old id ≡ Some one
+      → (now : Mailbox) × (box_at new id ≡ Some now)
+        × ((one.is_read ≡ false) ⊎ ((now.body ≡ one.body ++ bytes) × (now.has_ended ≡ ends))))
+Delivers (Trailers id fields) old new =
+    OnlyBox id old new
+    × ((one : Mailbox) → box_at old id ≡ Some one
+      → (now : Mailbox) × (box_at new id ≡ Some now) × (now.body ≡ one.body) × (now.has_ended ≡ true)
+        × (now.trailers ≡ Some fields))
+Delivers (Gone id code) old new =
+    OnlyBox id old new
+    × ((one : Mailbox) → box_at old id ≡ Some one
+      → (now : Mailbox) × (box_at new id ≡ Some now) × (now.body ≡ one.body) × (now.has_ended ≡ one.has_ended)
+        × (now.reset ≡ Some code))
+Delivers (Over code) old new = ⊤
+Delivers _ old new = (id : ℕ) → SameBut (box_at old id) (box_at new id)
+
+-- What a request's program is given: the bytes that had come for its stream, all of them and in order.
+abbrev pub Reads : (id : ℕ) → Part → (old new : List Mailbox) → Type 0
+Reads id part old new =
+    OnlyBox id old new
+    × elim part [
+        | Taken bytes ↦ (one now : Mailbox) × (box_at old id ≡ Some one) × (box_at new id ≡ Some now) × (one.body ≡ bytes)
+            × (now.body ≡ []) × (now.has_ended ≡ one.has_ended) × (now.trailers ≡ one.trailers)
+        | End ↦ (one : Mailbox) × (box_at old id ≡ Some one) × (one.body ≡ []) × (one.has_ended ≡ true)
+        | Cut code ↦ (one : Mailbox) → box_at old id ≡ Some one
+            → (one.body ≡ []) × (one.has_ended ≡ false) × (one.reset ≡ Some code)
+        | Empty ↦ (one : Mailbox) × (box_at old id ≡ Some one) × (one.body ≡ []) × (one.has_ended ≡ false) × (one.reset ≡ None)
+      ]

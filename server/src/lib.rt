@@ -7,11 +7,13 @@
 
 #![targets("x86_64-linux")]
 
+mod boxes;
 mod lock;
 mod mailbox;
 pub mod request;
 pub mod server;
 pub mod transport;
+mod wakers;
 
 pub use h2_core::fault;
 pub use h2_core::hpack::table::Field;

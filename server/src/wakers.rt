@@ -1,0 +1,43 @@
+//! Wakers to call later.
+
+use std::task::Waker;
+use std::vec::Vec;
+
+/// Wakers to call once the lock is free, since a waker may do anything, and so may its drop.
+#[derive(Drop)]
+pub(crate) struct Wakers {
+    list: Vec<Waker>,
+}
+
+impl Wakers {
+    #[total]
+    #[never_panics]
+    pub(crate) fn new() -> Wakers {
+        Wakers { list: Vec::new() }
+    }
+
+    #[total]
+    #[never_panics]
+    pub(crate) fn add(&mut self, waker: Waker) {
+        self.list.push(waker);
+    }
+
+    /// Takes the waker that is kept there.
+    #[total]
+    #[never_panics]
+    pub(crate) fn take(&mut self, place: &mut Option<Waker>)
+        ensures { place.new ≡ None }
+    {
+        if let Some(waker) = place.take() {
+            self.list.push(waker);
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    pub(crate) fn wake(self) {
+        for waker in self.list {
+            waker.wake();
+        }
+    }
+}

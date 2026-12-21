@@ -1,7 +1,12 @@
 //! A request and its response. Both bodies are streams, and either may go on after the other has ended.
 
+ghost { from Rattle.rattle_h2.types use mailbox-State as State, wakers-Wakers as Wakers };
+ghost { from RattleDescriptions.Calls use ThisCall, panic };
+ghost { from RattleOwnership.References use MutValue };
+
 use crate::lock::Lock;
-use crate::mailbox::{Part, Sent, State, Wakers};
+use crate::mailbox::{Part, Sent, State};
+use crate::wakers::Wakers;
 use h2_core::hpack::table::Field;
 use std::future::poll_fn;
 use std::sync::Arc;
@@ -25,7 +30,17 @@ impl Half {
     /// Does some work under the lock, and then calls the wakers that it gives.
     #[partial]
     #[unconfined]
-    fn with<R: Drop, F: FnOnce(&mut State, &mut Wakers) -> R>(&self, work: F) -> R {
+    fn with<R: Drop, F: FnOnce(&mut State, &mut Wakers) -> R>(&self, work: F) -> R
+        requires allowed { (state : MutValue State) (wakers : MutValue Wakers) → F-FnOnce.pre work (state, wakers) }
+        requires ends {
+            (call : ThisCall) (state : MutValue State) (wakers : MutValue Wakers)
+            → F-FnOnce.call_once-total_if call work (state, wakers)
+        }
+        requires never_panics {
+            (call : ThisCall) (state : MutValue State) (wakers : MutValue Wakers)
+            → F-FnOnce.call_once-allows call work (state, wakers) panic → ⊥
+        }
+    {
         with(&self.state, work)
     }
 }
@@ -33,15 +48,33 @@ impl Half {
 /// Does some work under the lock, and then calls the wakers that it gives.
 #[partial]
 #[unconfined]
-pub(crate) fn with<R: Drop, F: FnOnce(&mut State, &mut Wakers) -> R>(state: &Lock<State>, work: F) -> R {
-    let (result, wakers) = state.with(move |state| {
-        let mut wakers = Vec::new();
-        let result = work(state, &mut wakers);
-        (result, wakers)
-    });
-    for waker in wakers {
-        waker.wake();
+pub(crate) fn with<R: Drop, F: FnOnce(&mut State, &mut Wakers) -> R>(state: &Lock<State>, work: F) -> R
+    requires allowed { (state : MutValue State) (wakers : MutValue Wakers) → F-FnOnce.pre work (state, wakers) }
+    requires ends {
+        (call : ThisCall) (state : MutValue State) (wakers : MutValue Wakers)
+        → F-FnOnce.call_once-total_if call work (state, wakers)
     }
+    requires never_panics {
+        (call : ThisCall) (state : MutValue State) (wakers : MutValue Wakers)
+        → F-FnOnce.call_once-allows call work (state, wakers) panic → ⊥
+    }
+    ensures ran { (state : MutValue State) × (wakers : MutValue Wakers) × F-FnOnce.post work (state, wakers) result }
+{
+    let (result, wakers) = state.with(
+        move |state|
+            requires allowed { (wakers : MutValue Wakers) → F-FnOnce.pre work (state, wakers) }
+            requires never_panics {
+                (call : ThisCall) (wakers : MutValue Wakers) → F-FnOnce.call_once-allows call work (state, wakers) panic → ⊥
+            }
+            total_if { (call : ThisCall) (wakers : MutValue Wakers) → F-FnOnce.call_once-total_if call work (state, wakers) }
+            panics_only_if { ⊥ }
+        {
+            let mut wakers = Wakers::new();
+            let result = work(state, &mut wakers);
+            (result, wakers)
+        },
+    );
+    wakers.wake();
     result
 }
 
@@ -82,11 +115,11 @@ impl Body {
         let half = &self.half;
         poll_fn(move |context| {
             let waker = context.waker().clone();
-            match half.with(|state, wakers| state.read(half.stream, waker, wakers)) {
-                Part::Wait => Poll::Pending,
-                Part::Bytes(part) => Poll::Ready(Ok(Some(part))),
+            match half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.read(half.stream, waker, wakers) }) {
+                Part::Empty => Poll::Pending,
+                Part::Taken(part) => Poll::Ready(Ok(Some(part))),
                 Part::End => Poll::Ready(Ok(None)),
-                Part::Reset(code) => Poll::Ready(Err(Reset { code })),
+                Part::Cut(code) => Poll::Ready(Err(Reset { code })),
             }
         })
         .await
@@ -97,7 +130,7 @@ impl Body {
     #[unconfined]
     pub fn take_trailers(&mut self) -> Option<Vec<Field>> {
         let stream = self.half.stream;
-        self.half.with(|state, _| state.take_trailers(stream))
+        self.half.with(|state, _| total_if { ⊤ } panics_only_if { ⊥ } { state.take_trailers(stream) })
     }
 }
 
@@ -106,7 +139,7 @@ impl Drop for Body {
     #[unconfined]
     fn drop(&mut self) {
         let stream = self.half.stream;
-        self.half.with(|state, wakers| state.stop_reading(stream, wakers));
+        self.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.stop_reading(stream, wakers) });
     }
 }
 
@@ -181,7 +214,7 @@ impl ResponseBody {
     #[unconfined]
     pub fn reset(self, code: u32) {
         let stream = self.writer.half.stream;
-        self.writer.half.with(|state, wakers| state.reset(stream, code, wakers));
+        self.writer.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.reset(stream, code, wakers) });
     }
 
     /// Waits until the client gives the request up, or the connection is over.
@@ -202,8 +235,8 @@ impl Writer {
     #[unconfined]
     fn fields(&self, fields: &[Field], ends: bool) -> Result<(), Reset> {
         let stream = self.half.stream;
-        match self.half.with(|state, wakers| state.send_fields(stream, fields, ends, wakers)) {
-            Sent::Reset(code) => Err(Reset { code }),
+        match self.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.send_fields(stream, fields, ends, wakers) }) {
+            Sent::Refused(code) => Err(Reset { code }),
             _ => Ok(()),
         }
     }
@@ -217,17 +250,17 @@ impl Writer {
             let rest = &bytes[sent..];
             let count = poll_fn(move |context| {
                 let waker = context.waker().clone();
-                match half.with(|state, wakers| state.send_data(half.stream, rest, ends, waker, wakers)) {
-                    Sent::Wait => Poll::Pending,
-                    Sent::Bytes(count) => Poll::Ready(Ok(count)),
-                    Sent::Reset(code) => Poll::Ready(Err(Reset { code })),
+                match half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.send_data(half.stream, rest, ends, waker, wakers) }) {
+                    Sent::Later => Poll::Pending,
+                    Sent::Count(count) => Poll::Ready(Ok(count)),
+                    Sent::Refused(code) => Poll::Ready(Err(Reset { code })),
                 }
             })
             .await?;
-            sent += count;
-            if sent >= bytes.len() {
+            if count >= bytes.len() - sent {
                 return Ok(());
             }
+            sent += count;
         }
     }
 
@@ -237,7 +270,7 @@ impl Writer {
         let half = &self.half;
         poll_fn(move |context| {
             let waker = context.waker().clone();
-            match half.with(|state, wakers| state.wait_for_reset(half.stream, waker, wakers)) {
+            match half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.wait_for_reset(half.stream, waker, wakers) }) {
                 Some(code) => Poll::Ready(Reset { code }),
                 None => Poll::Pending,
             }
@@ -252,7 +285,7 @@ impl Drop for Writer {
     fn drop(&mut self) {
         let stream = self.half.stream;
         let is_whole = self.is_whole;
-        self.half.with(|state, wakers| state.stop_writing(stream, is_whole, wakers));
+        self.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.stop_writing(stream, is_whole, wakers) });
     }
 }
 

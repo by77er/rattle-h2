@@ -1,0 +1,162 @@
+//! What has come for the requests that are being answered.
+
+ghost { from Rattle.rattle_h2.specs.Boxes use Distinct, SameBut, box_at, kept };
+
+use crate::wakers::Wakers;
+use h2_core::hpack::table::Field;
+use std::task::Waker;
+use std::vec::Vec;
+
+/// How many requests may be answered at once. That is more than the streams that may be open, since the program may
+/// still be at work on some that the client has given up.
+pub(crate) const MOST: usize = 256;
+
+/// What has come for one request, and who waits for more.
+#[derive(Drop)]
+pub(crate) struct Mailbox {
+    pub(crate) stream: u32,
+    /// The part of the body that the program hasn't taken.
+    pub(crate) body: Vec<u8>,
+    pub(crate) trailers: Option<Vec<Field>>,
+    /// Whether the client has sent all.
+    pub(crate) has_ended: bool,
+    /// The code with which the stream ended early.
+    pub(crate) reset: Option<u32>,
+    pub(crate) reader: Option<Waker>,
+    pub(crate) writer: Option<Waker>,
+    pub(crate) canceler: Option<Waker>,
+    /// Whether the program still has its half for the body, and its half for the response.
+    pub(crate) is_read: bool,
+    pub(crate) is_written: bool,
+}
+
+/// At most one for each stream.
+#[derive(Drop)]
+pub(crate) struct Boxes {
+    list: Vec<Mailbox>,
+    ghost sound: { Distinct list × (length list ≤ 256) },
+}
+
+impl Boxes {
+    #[total]
+    #[never_panics]
+    pub(crate) fn new() -> Boxes
+        ensures { result.list ≡ [] }
+    {
+        Boxes { list: Vec::new() }
+    }
+
+    #[total]
+    #[never_panics]
+    pub(crate) fn len(&self) -> usize
+        ensures { result ≡ length self.now.list }
+    {
+        self.list.len()
+    }
+
+    #[total]
+    #[never_panics]
+    pub(crate) fn has(&self, stream: u32) -> bool
+        ensures { result ≡ false → box_at self.now.list stream ≡ None }
+    {
+        let mut place = 0;
+        while place < self.list.len() {
+            if self.list[place].stream == stream {
+                return true;
+            }
+            place += 1;
+        }
+        false
+    }
+
+    /// Takes the one of this stream out.
+    #[total]
+    #[never_panics]
+    pub(crate) fn take(&mut self, stream: u32) -> Option<Mailbox>
+        ensures { result ≡ box_at self.old.list stream }
+        ensures gone { box_at self.new.list stream ≡ None }
+        ensures others { (other : ℕ) → (other ≡ stream → ⊥) → box_at self.new.list other ≡ box_at self.old.list other }
+        ensures kept {
+            elim result [
+                | Some one ↦ (one.stream ≡ stream) × (kept self.new.list + length one.body ≡ kept self.old.list)
+                    × (length self.new.list < 256)
+                | None ↦ self.new ≡ self.old
+            ]
+        }
+    {
+        let mut place = 0;
+        while place < self.list.len() {
+            if self.list[place].stream == stream {
+                return Some(self.list.remove(place));
+            }
+            place += 1;
+        }
+        None
+    }
+
+    /// Puts one in, or back.
+    #[total]
+    #[never_panics]
+    pub(crate) fn put(&mut self, one: Mailbox)
+        requires { (box_at self.old.list one.stream ≡ None) × (length self.old.list < 256) }
+        ensures { box_at self.new.list one.stream ≡ Some one }
+        ensures others {
+            (other : ℕ) → (other ≡ one.stream → ⊥) → box_at self.new.list other ≡ box_at self.old.list other
+        }
+        ensures kept { kept self.new.list ≡ kept self.old.list + length one.body }
+    {
+        self.list.push(one);
+    }
+
+    #[total]
+    #[never_panics]
+    fn wake_writer_at(&mut self, place: usize, wakers: &mut Wakers)
+        requires { place < length self.old.list }
+        ensures { (stream : ℕ) → SameBut (box_at self.old.list stream) (box_at self.new.list stream) }
+        ensures kept { (kept self.new.list ≡ kept self.old.list) × (length self.new.list ≡ length self.old.list) }
+    {
+        wakers.take(&mut self.list[place].writer);
+    }
+
+    /// Takes the wakers of all that wait to send.
+    #[total]
+    #[never_panics]
+    pub(crate) fn wake_writers(&mut self, wakers: &mut Wakers)
+        ensures { (stream : ℕ) → SameBut (box_at self.old.list stream) (box_at self.new.list stream) }
+        ensures kept { kept self.new.list ≡ kept self.old.list }
+    {
+        let mut place = 0;
+        while place < self.list.len() {
+            self.wake_writer_at(place, wakers);
+            place += 1;
+        }
+    }
+
+    #[total]
+    #[never_panics]
+    fn end_at(&mut self, place: usize, code: u32, wakers: &mut Wakers)
+        requires { place < length self.old.list }
+        ensures kept { (kept self.new.list ≡ kept self.old.list) × (length self.new.list ≡ length self.old.list) }
+    {
+        let one = &mut self.list[place];
+        if one.reset.is_none() {
+            one.reset = Some(code);
+        }
+        wakers.take(&mut one.reader);
+        wakers.take(&mut one.writer);
+        wakers.take(&mut one.canceler);
+    }
+
+    /// Tells every request that its stream is over, with this code.
+    #[total]
+    #[never_panics]
+    pub(crate) fn end(&mut self, code: u32, wakers: &mut Wakers)
+        ensures kept { kept self.new.list ≡ kept self.old.list }
+    {
+        let mut place = 0;
+        while place < self.list.len() {
+            self.end_at(place, code, wakers);
+            place += 1;
+        }
+    }
+}

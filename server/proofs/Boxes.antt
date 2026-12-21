@@ -1,0 +1,120 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Boxes {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.rattle_h2.crate.needs {𝓁} use
+    boxes-impl-Boxes-new-invariant_of-result-goal,
+    boxes-impl-Boxes-has-loop-place-preserved-goal,
+    boxes-impl-Boxes-has-returns-goal,
+    boxes-impl-Boxes-take-invariant_of-self-goal,
+    boxes-impl-Boxes-take-returns-then-stream-stream-goal,
+    boxes-impl-Boxes-take-returns-then-stream-stream-clause-gone-goal,
+    boxes-impl-Boxes-take-returns-then-stream-stream-clause-others-goal,
+    boxes-impl-Boxes-take-returns-then-stream-stream-clause-kept-goal,
+    boxes-impl-Boxes-take-loop-place-preserved-goal,
+    boxes-impl-Boxes-take-returns-goal,
+    boxes-impl-Boxes-take-returns-clause-gone-goal,
+    boxes-impl-Boxes-put-invariant_of-self-goal,
+    boxes-impl-Boxes-put-returns-goal,
+    boxes-impl-Boxes-put-returns-clause-others-goal,
+    boxes-impl-Boxes-put-returns-clause-kept-goal,
+    boxes-impl-Boxes-wake_writer_at-invariant_of-self-goal,
+    boxes-impl-Boxes-wake_writer_at-returns-clause-kept-goal,
+    boxes-impl-Boxes-end_at-invariant_of-self-goal,
+    boxes-impl-Boxes-end_at-returns-clause-kept-goal,
+    boxes-impl-Boxes-wake_writer_at-returns-goal,
+    mailbox-impl-State-new-invariant_of-result-goal
+from Rattle.rattle_h2.crate.proofs.BoxLaws use
+    added_at, added_distinct, added_kept, at_its_place, one_dropped, put_at, put_distinct, put_kept, without_at,
+    without_distinct, without_kept
+from Rattle.rattle_h2.crate.proofs.Rules use lists
+from Rattle.rattle_h2.specs.Boxes use Distinct, box_at, kept
+
+pub boxes-impl-Boxes-new-invariant_of-result : boxes-impl-Boxes-new-invariant_of-result-goal
+unfolding Distinct
+boxes-impl-Boxes-new-invariant_of-result known =
+    grind (lists)
+
+pub boxes-impl-Boxes-has-loop-place-preserved : boxes-impl-Boxes-has-loop-place-preserved-goal
+boxes-impl-Boxes-has-loop-place-preserved known =
+    grind (lists, one_dropped known.args.self.now.list known.loop-place.place known.element-value.value known.args.stream)
+
+pub boxes-impl-Boxes-has-returns : boxes-impl-Boxes-has-returns-goal
+unfolding box_at
+boxes-impl-Boxes-has-returns known =
+    grind (lists)
+
+pub boxes-impl-Boxes-take-invariant_of-self : boxes-impl-Boxes-take-invariant_of-self-goal
+boxes-impl-Boxes-take-invariant_of-self known =
+    grind (lists, without_distinct known.args.self.old.list known.loop-place.place known.remove.result)
+
+pub boxes-impl-Boxes-take-returns-then-stream-stream : boxes-impl-Boxes-take-returns-then-stream-stream-goal
+boxes-impl-Boxes-take-returns-then-stream-stream known =
+    grind (lists, at_its_place known.args.self.old.list known.loop-place.place known.remove.result)
+
+pub boxes-impl-Boxes-take-returns-then-stream-stream-clause-gone : boxes-impl-Boxes-take-returns-then-stream-stream-clause-gone-goal
+boxes-impl-Boxes-take-returns-then-stream-stream-clause-gone known =
+    grind (lists, without_at known.args.self.old.list known.loop-place.place known.remove.result known.args.stream)
+
+pub boxes-impl-Boxes-take-returns-then-stream-stream-clause-others : boxes-impl-Boxes-take-returns-then-stream-stream-clause-others-goal
+boxes-impl-Boxes-take-returns-then-stream-stream-clause-others known =
+    λ other. grind (lists, without_at known.args.self.old.list known.loop-place.place known.remove.result other)
+
+pub boxes-impl-Boxes-take-returns-then-stream-stream-clause-kept : boxes-impl-Boxes-take-returns-then-stream-stream-clause-kept-goal
+boxes-impl-Boxes-take-returns-then-stream-stream-clause-kept known =
+    grind (lists, without_kept known.args.self.old.list known.loop-place.place known.remove.result)
+
+pub boxes-impl-Boxes-take-loop-place-preserved : boxes-impl-Boxes-take-loop-place-preserved-goal
+boxes-impl-Boxes-take-loop-place-preserved known =
+    grind (lists, one_dropped known.args.self.old.list known.loop-place.place known.element-value.value known.args.stream)
+
+pub boxes-impl-Boxes-take-returns : boxes-impl-Boxes-take-returns-goal
+unfolding box_at
+boxes-impl-Boxes-take-returns known =
+    grind (lists)
+
+pub boxes-impl-Boxes-take-returns-clause-gone : boxes-impl-Boxes-take-returns-clause-gone-goal
+unfolding box_at
+boxes-impl-Boxes-take-returns-clause-gone known =
+    grind (lists)
+
+pub boxes-impl-Boxes-put-invariant_of-self : boxes-impl-Boxes-put-invariant_of-self-goal
+boxes-impl-Boxes-put-invariant_of-self known =
+    grind (lists, added_distinct known.args.self.old.list known.args.one)
+
+pub boxes-impl-Boxes-put-returns : boxes-impl-Boxes-put-returns-goal
+boxes-impl-Boxes-put-returns known =
+    grind (lists, added_at known.args.self.old.list known.args.one known.args.one.stream)
+
+pub boxes-impl-Boxes-put-returns-clause-others : boxes-impl-Boxes-put-returns-clause-others-goal
+boxes-impl-Boxes-put-returns-clause-others known =
+    λ other. grind (lists, added_at known.args.self.old.list known.args.one other)
+
+pub boxes-impl-Boxes-put-returns-clause-kept : boxes-impl-Boxes-put-returns-clause-kept-goal
+boxes-impl-Boxes-put-returns-clause-kept known =
+    grind (lists, added_kept known.args.self.old.list known.args.one)
+
+pub boxes-impl-Boxes-wake_writer_at-invariant_of-self : boxes-impl-Boxes-wake_writer_at-invariant_of-self-goal
+boxes-impl-Boxes-wake_writer_at-invariant_of-self known =
+    grind (lists, put_distinct known.args.self.old.list known.args.place)
+
+pub boxes-impl-Boxes-wake_writer_at-returns-clause-kept : boxes-impl-Boxes-wake_writer_at-returns-clause-kept-goal
+boxes-impl-Boxes-wake_writer_at-returns-clause-kept known =
+    grind (lists, put_kept known.args.self.old.list known.args.place)
+
+pub boxes-impl-Boxes-end_at-invariant_of-self : boxes-impl-Boxes-end_at-invariant_of-self-goal
+boxes-impl-Boxes-end_at-invariant_of-self known =
+    grind (lists, put_distinct known.args.self.old.list known.args.place)
+
+pub boxes-impl-Boxes-end_at-returns-clause-kept : boxes-impl-Boxes-end_at-returns-clause-kept-goal
+boxes-impl-Boxes-end_at-returns-clause-kept known =
+    grind (lists, put_kept known.args.self.old.list known.args.place)
+
+pub boxes-impl-Boxes-wake_writer_at-returns : boxes-impl-Boxes-wake_writer_at-returns-goal
+boxes-impl-Boxes-wake_writer_at-returns known =
+    λ stream.
+      grind (lists, put_at known.args.self.old.list known.args.place,
+        at_its_place known.args.self.old.list known.args.place known.element-value.value)
+
+pub mailbox-impl-State-new-invariant_of-result : mailbox-impl-State-new-invariant_of-result-goal
+unfolding kept
+mailbox-impl-State-new-invariant_of-result known =
+    grind (lists)

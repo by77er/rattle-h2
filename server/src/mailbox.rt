@@ -1,7 +1,18 @@
 //! What a connection shares with the requests that are being answered.
 
+ghost { from Rattle.h2_core.specs.Connections use Sent, SentData, Took, carried, held };
+ghost { from Rattle.h2_core.specs.Streams use phase_in };
+ghost { from Rattle.h2_core.types use Bytes, Fields, Request, connection-Connection as Connection, connection-Event as Event, hpack-table-Field as Field };
+ghost { from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox, Count };
+ghost { from std.List use List };
+ghost { from Rattle.rattle_h2.specs.Boxes use box_at, kept };
+ghost { from Rattle.rattle_h2.specs.States use Delivers, OnlyBox, Reads };
+ghost { from native.Bool use eqb };
+
+use crate::boxes::{self, Boxes, Mailbox};
+use crate::wakers::Wakers;
 use h2_core::connection::{Connection, Event};
-use h2_core::fault::{CANCEL, INTERNAL_ERROR, NO_ERROR};
+use h2_core::fault::{CANCEL, INTERNAL_ERROR, NO_ERROR, REFUSED_STREAM};
 use h2_core::hpack::table::Field;
 use std::cell::HasKey;
 use std::task::Waker;
@@ -10,31 +21,14 @@ use std::vec::Vec;
 /// While this much waits to be sent, nothing more is added and no input is taken.
 pub(crate) const MOST_OUTPUT: usize = 65_536;
 
-/// What has come for one request, and who waits for more.
-#[derive(Drop)]
-struct Mailbox {
-    stream: u32,
-    /// The parts of the body that the program hasn't taken, the oldest first.
-    parts: Vec<Vec<u8>>,
-    trailers: Option<Vec<Field>>,
-    /// Whether the client has sent all.
-    has_ended: bool,
-    /// The code with which the stream ended early.
-    reset: Option<u32>,
-    reader: Option<Waker>,
-    writer: Option<Waker>,
-    canceler: Option<Waker>,
-    /// Whether the program still has its half for the body, and its half for the response.
-    is_read: bool,
-    is_written: bool,
-}
-
 #[derive(Drop)]
 pub(crate) struct State {
     core: Connection,
-    boxes: Vec<Mailbox>,
+    boxes: Boxes,
     /// The task that drives the connection.
     driver: Option<Waker>,
+    /// The program holds no more than the client was allowed to send, which is 1 MiB for all requests together.
+    ghost held: { kept boxes.list ≤ held core.credit },
 }
 
 /// Nothing about it stays the same.
@@ -42,9 +36,6 @@ impl HasKey for State {
     ghost Key = { ⊤ };
     ghost key = { λ _. tt };
 }
-
-/// Wakers to call once the lock is free, since a waker may do anything, and so may its drop.
-pub(crate) type Wakers = Vec<Waker>;
 
 /// What the task that drives the connection does next.
 #[derive(Drop)]
@@ -61,318 +52,385 @@ pub(crate) enum Step {
 /// What a request's program gets when it asks for more of the body.
 #[derive(Drop)]
 pub(crate) enum Part {
-    Wait,
-    Bytes(Vec<u8>),
+    Empty,
+    Taken(Vec<u8>),
     /// All bytes have been taken.
     End,
-    Reset(u32),
+    Cut(u32),
 }
 
 /// What came of an attempt to send.
 #[derive(Clone, Copy, Drop)]
 pub(crate) enum Sent {
-    Wait,
-    Bytes(usize),
-    Reset(u32),
+    Later,
+    Count(usize),
+    Refused(u32),
 }
 
-fn keep(place: &mut Option<Waker>, wakers: &mut Wakers) {
-    if let Some(waker) = place.take() {
-        wakers.push(waker);
+#[total]
+#[never_panics]
+fn wake_all(one: &mut Mailbox, wakers: &mut Wakers)
+    ensures {
+        (one.new.stream ≡ one.old.stream) × (one.new.body ≡ one.old.body) × (one.new.trailers ≡ one.old.trailers)
+        × (one.new.has_ended ≡ one.old.has_ended) × (one.new.reset ≡ one.old.reset) × (one.new.is_read ≡ one.old.is_read)
+        × (one.new.is_written ≡ one.old.is_written)
+        × (one.new.reader ≡ None) × (one.new.writer ≡ None) × (one.new.canceler ≡ None)
     }
+{
+    wakers.take(&mut one.reader);
+    wakers.take(&mut one.writer);
+    wakers.take(&mut one.canceler);
 }
 
 impl State {
+    #[total]
+    #[never_panics]
     pub(crate) fn new() -> State {
-        State { core: Connection::new(), boxes: Vec::new(), driver: None }
-    }
-
-    fn find(&self, stream: u32) -> Option<usize> {
-        for (place, mailbox) in self.boxes.iter().enumerate() {
-            if mailbox.stream == stream {
-                return Some(place);
-            }
-        }
-        None
+        State { core: Connection::new(), boxes: Boxes::new(), driver: None }
     }
 
     // ---- For the task that drives the connection
 
     /// Takes one frame off the start of the input. It gives how many bytes that was.
-    pub(crate) fn step(&mut self, input: &[u8], wakers: &mut Wakers) -> (usize, Step) {
+    #[total]
+    #[never_panics]
+    pub(crate) fn step(&mut self, input: &[u8], wakers: &mut Wakers) -> (usize, Step)
+        ensures { result.0 ≤ length input.now }
+        ensures delivers {
+            (self.new.boxes ≡ self.old.boxes)
+            ⊎ ((event : Event) × (middle : Connection) × Took 64 event self.old.core middle
+              × Delivers event self.old.boxes.list self.new.boxes.list)
+        }
+    {
         if self.core.output_len() >= MOST_OUTPUT {
             return (0, Step::Full);
         }
         let (used, event) = self.core.step(input);
-        let step = match event {
+        (used, self.deliver(event, wakers))
+    }
+
+    /// Puts what has come where its request finds it.
+    #[total]
+    #[never_panics]
+    fn deliver(&mut self, event: Event, wakers: &mut Wakers) -> Step
+        requires { kept self.old.boxes.list + carried event ≤ held self.old.core.credit }
+        ensures { Delivers event self.old.boxes.list self.new.boxes.list }
+    {
+        match event {
             Event::Wait => Step::Wait,
             Event::Nothing => Step::Again,
-            Event::Request { stream, fields, ends } => {
-                self.boxes.push(Mailbox {
-                    stream,
-                    parts: Vec::new(),
-                    trailers: None,
-                    has_ended: ends,
-                    reset: None,
-                    reader: None,
-                    writer: None,
-                    canceler: None,
-                    is_read: true,
-                    is_written: true,
-                });
-                Step::Request { stream, fields, ends }
-            }
-            Event::Bytes { stream, bytes: data, ends } => {
-                match self.find(stream) {
-                    Some(place) if self.boxes[place].is_read => {
-                        let mailbox = &mut self.boxes[place];
-                        mailbox.parts.push(data);
-                        mailbox.has_ended = ends;
-                        keep(&mut mailbox.reader, wakers);
-                    }
-                    _ => self.core.consumed(stream, data.len()),
-                }
+            Event::Request { stream, fields, ends } => self.begin(stream, fields, ends),
+            Event::Bytes { stream, bytes, ends } => {
+                self.add_bytes(stream, bytes, ends, wakers);
                 Step::Again
             }
             Event::Trailers { stream, fields } => {
-                if let Some(place) = self.find(stream) {
-                    let mailbox = &mut self.boxes[place];
-                    mailbox.trailers = Some(fields);
-                    mailbox.has_ended = true;
-                    keep(&mut mailbox.reader, wakers);
+                if let Some(mut one) = self.boxes.take(stream) {
+                    one.trailers = Some(fields);
+                    one.has_ended = true;
+                    wakers.take(&mut one.reader);
+                    self.boxes.put(one);
                 }
                 Step::Again
             }
             Event::Gone { stream, code } => {
-                if let Some(place) = self.find(stream) {
-                    let mailbox = &mut self.boxes[place];
-                    mailbox.reset = Some(code);
-                    keep(&mut mailbox.reader, wakers);
-                    keep(&mut mailbox.writer, wakers);
-                    keep(&mut mailbox.canceler, wakers);
+                if let Some(mut one) = self.boxes.take(stream) {
+                    one.reset = Some(code);
+                    wake_all(&mut one, wakers);
+                    self.boxes.put(one);
                 }
                 Step::Again
             }
             Event::Room { .. } | Event::Start { .. } => {
-                self.wake_writers(wakers);
+                self.boxes.wake_writers(wakers);
                 Step::Again
             }
             Event::Over { code } => {
-                self.end(code, wakers);
+                self.boxes.end(code, wakers);
                 Step::Over { code }
             }
-        };
-        (used, step)
+        }
     }
 
-    fn wake_writers(&mut self, wakers: &mut Wakers) {
-        for mailbox in &mut self.boxes {
-            keep(&mut mailbox.writer, wakers);
+    #[total]
+    #[never_panics]
+    fn begin(&mut self, stream: u32, fields: Vec<Field>, ends: bool) -> Step
+        ensures { Delivers (Request stream fields ends) self.old.boxes.list self.new.boxes.list }
+    {
+        if self.boxes.len() >= boxes::MOST || self.boxes.has(stream) {
+            self.core.reset(stream, REFUSED_STREAM);
+            return Step::Again;
         }
+        self.boxes.put(Mailbox {
+            stream,
+            body: Vec::new(),
+            trailers: None,
+            has_ended: ends,
+            reset: None,
+            reader: None,
+            writer: None,
+            canceler: None,
+            is_read: true,
+            is_written: true,
+        });
+        Step::Request { stream, fields, ends }
+    }
+
+    #[total]
+    #[never_panics]
+    fn add_bytes(&mut self, stream: u32, bytes: Vec<u8>, ends: bool, wakers: &mut Wakers)
+        requires { kept self.old.boxes.list + length bytes ≤ held self.old.core.credit }
+        ensures { Delivers (Bytes stream bytes ends) self.old.boxes.list self.new.boxes.list }
+    {
+        let Some(mut one) = self.boxes.take(stream) else {
+            self.core.consumed(stream, bytes.len());
+            return;
+        };
+        if one.is_read {
+            one.body.extend_from_slice(&bytes);
+            one.has_ended = ends;
+            wakers.take(&mut one.reader);
+        } else {
+            self.core.consumed(stream, bytes.len());
+        }
+        self.boxes.put(one);
     }
 
     /// The connection is over, and so is every request.
+    #[total]
+    #[never_panics]
     pub(crate) fn end(&mut self, code: u32, wakers: &mut Wakers) {
-        for mailbox in &mut self.boxes {
-            if mailbox.reset.is_none() {
-                mailbox.reset = Some(code);
-            }
-            keep(&mut mailbox.reader, wakers);
-            keep(&mut mailbox.writer, wakers);
-            keep(&mut mailbox.canceler, wakers);
-        }
+        self.boxes.end(code, wakers);
     }
 
     /// Takes what is to be sent.
+    #[total]
+    #[never_panics]
     pub(crate) fn take_output(&mut self, wakers: &mut Wakers) -> Vec<u8> {
         if self.core.output_len() >= MOST_OUTPUT {
-            self.wake_writers(wakers);
+            self.boxes.wake_writers(wakers);
         }
         self.core.take_output()
     }
 
     /// Keeps the waker of the driving task, unless there is something to send. It gives back the one it had.
+    #[total]
+    #[never_panics]
     pub(crate) fn wait_for_output(&mut self, waker: Waker, wakers: &mut Wakers) -> bool {
-        keep(&mut self.driver, wakers);
+        wakers.take(&mut self.driver);
         self.driver = Some(waker);
         self.core.output_len() == 0
     }
 
+    #[total]
+    #[never_panics]
     pub(crate) fn leave(&mut self, wakers: &mut Wakers) {
         self.core.leave();
-        keep(&mut self.driver, wakers);
+        wakers.take(&mut self.driver);
     }
 
+    #[total]
+    #[never_panics]
     pub(crate) fn forgive(&mut self, count: u32) {
         self.core.forgive(count);
     }
 
     /// Whether the connection has said that it takes no more requests, and those it had are answered.
+    #[total]
+    #[never_panics]
     pub(crate) fn is_done(&self) -> bool {
         self.core.is_leaving() && self.core.open_streams() == 0
     }
 
     // ---- For the programs that answer requests
 
-    /// The next part of a body. If there is none yet, it keeps the waker.
-    pub(crate) fn read(&mut self, stream: u32, waker: Waker, wakers: &mut Wakers) -> Part {
-        let part = match self.find(stream) {
-            None => Part::Reset(CANCEL),
-            Some(place) => {
-                let mailbox = &mut self.boxes[place];
-                if mailbox.parts.len() > 0 {
-                    let part = mailbox.parts.remove(0);
-                    self.core.consumed(stream, part.len());
-                    keep(&mut self.driver, wakers);
-                    Part::Bytes(part)
-                } else if mailbox.has_ended {
-                    Part::End
-                } else if let Some(code) = mailbox.reset {
-                    Part::Reset(code)
-                } else {
-                    keep(&mut mailbox.reader, wakers);
-                    mailbox.reader = Some(waker);
-                    return Part::Wait;
-                }
-            }
+    /// All of the body that has come. If there is none yet, it keeps the waker.
+    #[total]
+    #[never_panics]
+    pub(crate) fn read(&mut self, stream: u32, waker: Waker, wakers: &mut Wakers) -> Part
+        ensures { Reads stream result self.old.boxes.list self.new.boxes.list }
+    {
+        let Some(mut one) = self.boxes.take(stream) else {
+            wakers.add(waker);
+            return Part::Cut(CANCEL);
         };
-        wakers.push(waker);
+        let part = if one.body.len() > 0 {
+            let body = std::mem::take(&mut one.body);
+            self.core.consumed(stream, body.len());
+            wakers.take(&mut self.driver);
+            wakers.add(waker);
+            Part::Taken(body)
+        } else if one.has_ended {
+            wakers.add(waker);
+            Part::End
+        } else if let Some(code) = one.reset {
+            wakers.add(waker);
+            Part::Cut(code)
+        } else {
+            wakers.take(&mut one.reader);
+            one.reader = Some(waker);
+            Part::Empty
+        };
+        self.boxes.put(one);
         part
     }
 
-    pub(crate) fn take_trailers(&mut self, stream: u32) -> Option<Vec<Field>> {
-        match self.find(stream) {
-            Some(place) => self.boxes[place].trailers.take(),
-            None => None,
+    #[total]
+    #[never_panics]
+    pub(crate) fn take_trailers(&mut self, stream: u32) -> Option<Vec<Field>>
+        ensures { OnlyBox stream self.old.boxes.list self.new.boxes.list }
+        ensures trailers {
+            (fields : List Field) → result ≡ Some fields
+            → (one : Mailbox) × (box_at self.old.boxes.list stream ≡ Some one) × (one.trailers ≡ Some fields)
         }
+    {
+        let mut one = self.boxes.take(stream)?;
+        let trailers = one.trailers.take();
+        self.boxes.put(one);
+        trailers
     }
 
-    fn reset_code(&self, stream: u32) -> u32 {
-        match self.find(stream) {
-            Some(place) => match self.boxes[place].reset {
-                Some(code) => code,
-                None => CANCEL,
-            },
+    #[total]
+    #[never_panics]
+    fn reset_code(&mut self, stream: u32) -> u32
+        ensures { self.new.core ≡ self.old.core }
+        ensures boxes { (other : ℕ) → box_at self.new.boxes.list other ≡ box_at self.old.boxes.list other }
+    {
+        let Some(one) = self.boxes.take(stream) else {
+            return CANCEL;
+        };
+        let code = match one.reset {
+            Some(code) => code,
             None => CANCEL,
-        }
+        };
+        self.boxes.put(one);
+        code
     }
 
-    pub(crate) fn send_fields(&mut self, stream: u32, fields: &[Field], ends: bool, wakers: &mut Wakers) -> Sent {
-        if self.core.send_fields(stream, fields, ends) {
-            keep(&mut self.driver, wakers);
-            Sent::Bytes(0)
-        } else {
-            Sent::Reset(self.reset_code(stream))
+    #[total]
+    #[never_panics]
+    pub(crate) fn send_fields(&mut self, stream: u32, fields: &[Field], ends: bool, wakers: &mut Wakers) -> Sent
+        ensures { (self.new.core ≡ self.old.core) ⊎ Sent stream (Fields ends) self.old.core self.new.core }
+        ensures boxes { (other : ℕ) → box_at self.new.boxes.list other ≡ box_at self.old.boxes.list other }
+    {
+        if !self.core.send_fields(stream, fields, ends) {
+            return Sent::Refused(self.reset_code(stream));
         }
+        wakers.take(&mut self.driver);
+        Sent::Count(0)
     }
 
     /// Sends some of the bytes. If the windows allow none, or enough waits to be sent, it keeps the waker.
-    pub(crate) fn send_data(
-        &mut self,
-        stream: u32,
-        data: &[u8],
-        ends: bool,
-        waker: Waker,
-        wakers: &mut Wakers,
-    ) -> Sent {
+    #[total]
+    #[never_panics]
+    pub(crate) fn send_data(&mut self, stream: u32, data: &[u8], ends: bool, waker: Waker, wakers: &mut Wakers) -> Sent
+        ensures {
+            (self.new.core ≡ self.old.core)
+            ⊎ ((count : ℕ) × (result ≡ Count count)
+              × SentData stream count data.now (ends && eqb count (length data.now)) self.old.core self.new.core)
+        }
+        ensures boxes { OnlyBox stream self.old.boxes.list self.new.boxes.list }
+    {
         if self.core.output_len() < MOST_OUTPUT {
             match self.core.send_data(stream, data, ends) {
                 None => {
-                    wakers.push(waker);
-                    return Sent::Reset(self.reset_code(stream));
+                    wakers.add(waker);
+                    return Sent::Refused(self.reset_code(stream));
                 }
                 Some(count) if count > 0 || data.len() == 0 => {
-                    keep(&mut self.driver, wakers);
-                    wakers.push(waker);
-                    return Sent::Bytes(count);
+                    wakers.take(&mut self.driver);
+                    wakers.add(waker);
+                    return Sent::Count(count);
                 }
                 Some(_) => {}
             }
         } else if !self.core.is_open(stream) {
-            wakers.push(waker);
-            return Sent::Reset(self.reset_code(stream));
+            wakers.add(waker);
+            return Sent::Refused(self.reset_code(stream));
         }
-        match self.find(stream) {
-            Some(place) => {
-                let mailbox = &mut self.boxes[place];
-                keep(&mut mailbox.writer, wakers);
-                mailbox.writer = Some(waker);
-                Sent::Wait
-            }
-            None => {
-                wakers.push(waker);
-                Sent::Reset(CANCEL)
-            }
-        }
+        let Some(mut one) = self.boxes.take(stream) else {
+            wakers.add(waker);
+            return Sent::Refused(CANCEL);
+        };
+        wakers.take(&mut one.writer);
+        one.writer = Some(waker);
+        self.boxes.put(one);
+        Sent::Later
     }
 
     /// Waits for the client to give the request up.
-    pub(crate) fn wait_for_reset(&mut self, stream: u32, waker: Waker, wakers: &mut Wakers) -> Option<u32> {
-        match self.find(stream) {
-            Some(place) => {
-                let mailbox = &mut self.boxes[place];
-                if mailbox.reset.is_none() {
-                    keep(&mut mailbox.canceler, wakers);
-                    mailbox.canceler = Some(waker);
-                    return None;
-                }
-                wakers.push(waker);
-                mailbox.reset
-            }
-            None => {
-                wakers.push(waker);
-                Some(CANCEL)
-            }
+    #[total]
+    #[never_panics]
+    pub(crate) fn wait_for_reset(&mut self, stream: u32, waker: Waker, wakers: &mut Wakers) -> Option<u32>
+        ensures { OnlyBox stream self.old.boxes.list self.new.boxes.list }
+    {
+        let Some(mut one) = self.boxes.take(stream) else {
+            wakers.add(waker);
+            return Some(CANCEL);
+        };
+        let reset = one.reset;
+        if reset.is_none() {
+            wakers.take(&mut one.canceler);
+            one.canceler = Some(waker);
+        } else {
+            wakers.add(waker);
         }
+        self.boxes.put(one);
+        reset
     }
 
     /// The program ends the stream with this code, if it is still open.
-    pub(crate) fn reset(&mut self, stream: u32, code: u32, wakers: &mut Wakers) {
-        if self.core.is_open(stream) {
-            self.core.reset(stream, code);
-            keep(&mut self.driver, wakers);
-        }
-        if let Some(place) = self.find(stream) && self.boxes[place].reset.is_none() {
-            let mailbox = &mut self.boxes[place];
-            mailbox.reset = Some(code);
-            keep(&mut mailbox.reader, wakers);
-            keep(&mut mailbox.writer, wakers);
-            keep(&mut mailbox.canceler, wakers);
+    #[total]
+    #[never_panics]
+    pub(crate) fn reset(&mut self, stream: u32, code: u32, wakers: &mut Wakers)
+        ensures { OnlyBox stream self.old.boxes.list self.new.boxes.list }
+    {
+        self.core.reset(stream, code);
+        wakers.take(&mut self.driver);
+        if let Some(mut one) = self.boxes.take(stream) {
+            if one.reset.is_none() {
+                one.reset = Some(code);
+                wake_all(&mut one, wakers);
+            }
+            self.boxes.put(one);
         }
     }
 
     /// The program no longer reads the body. What still comes of it is dropped.
-    pub(crate) fn stop_reading(&mut self, stream: u32, wakers: &mut Wakers) {
-        if let Some(place) = self.find(stream) {
-            let mailbox = &mut self.boxes[place];
-            mailbox.is_read = false;
-            keep(&mut mailbox.reader, wakers);
-            while mailbox.parts.len() > 0 {
-                let part = mailbox.parts.remove(0);
-                self.core.consumed(stream, part.len());
+    #[total]
+    #[never_panics]
+    pub(crate) fn stop_reading(&mut self, stream: u32, wakers: &mut Wakers)
+        ensures { OnlyBox stream self.old.boxes.list self.new.boxes.list }
+    {
+        if let Some(mut one) = self.boxes.take(stream) {
+            self.core.consumed(stream, one.body.len());
+            one.body = Vec::new();
+            one.is_read = false;
+            wakers.take(&mut one.reader);
+            wakers.take(&mut self.driver);
+            if one.is_written {
+                self.boxes.put(one);
+            } else {
+                wake_all(&mut one, wakers);
             }
-            keep(&mut self.driver, wakers);
         }
-        self.clean(stream, wakers);
     }
 
     /// The program no longer answers. A response that isn't whole is cut off, so that the client can tell.
-    pub(crate) fn stop_writing(&mut self, stream: u32, is_whole: bool, wakers: &mut Wakers) {
+    #[total]
+    #[never_panics]
+    pub(crate) fn stop_writing(&mut self, stream: u32, is_whole: bool, wakers: &mut Wakers)
+        ensures { OnlyBox stream self.old.boxes.list self.new.boxes.list }
+    {
         // The rest of the request is of no use to anyone (RFC 9113, 8.1).
         self.reset(stream, if is_whole { NO_ERROR } else { INTERNAL_ERROR }, wakers);
-        if let Some(place) = self.find(stream) {
-            self.boxes[place].is_written = false;
-        }
-        self.clean(stream, wakers);
-    }
-
-    /// Forgets a request that neither half of the program holds.
-    fn clean(&mut self, stream: u32, wakers: &mut Wakers) {
-        if let Some(place) = self.find(stream) && !self.boxes[place].is_read && !self.boxes[place].is_written {
-            let mut mailbox = self.boxes.remove(place);
-            keep(&mut mailbox.reader, wakers);
-            keep(&mut mailbox.writer, wakers);
-            keep(&mut mailbox.canceler, wakers);
+        if let Some(mut one) = self.boxes.take(stream) {
+            one.is_written = false;
+            if one.is_read {
+                self.boxes.put(one);
+            } else {
+                wake_all(&mut one, wakers);
+            }
         }
     }
 }
