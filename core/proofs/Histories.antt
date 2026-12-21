@@ -3,7 +3,7 @@ from Rattle.h2_core.crate.proofs.ConnectionLaws use gone_on
 from Rattle.h2_core.crate.proofs.PhaseLaws use follows_received
 from Rattle.h2_core.specs.Connections use Opened, Says, energy
 from Rattle.h2_core.specs.Histories use
-    AnswerComesFirst, AnsweredOnce, NumbersRise, Rising, answers, bodies, opened,
+    AnswerComesFirst, AnsweredOnce, NoneAfterLeaving, NumbersRise, Rising, openings, answers, bodies, opened,
     Begins, Does, Done, Edge, EndsEarlyBounded, FollowsTheDiagram, Life, NeverSendsTooMuch, Path, Sound, all,
     bytes_granted, bytes_sent, early_ends, forgave, forgiven, go, other, received, requests, sent, sent_data, sent_fields,
     sent_reset, skipped, stay, took
@@ -178,9 +178,9 @@ one_follows (took (Response at_ _ ends)) old new id sound does =
     only_one _ _ at_ id (one_edge _ _ (received (Fields ends) does.0.1.0)) does.0.1.1 does.0.1.2
 one_follows (took (Interim at_ _)) old new id sound does =
     only_one _ _ at_ id (one_edge _ _ (received (Fields false) does.0.1.0)) does.0.1.1 does.0.1.2
-one_follows (took (Leaving last _)) old new id sound does = trimmed _ _ id last sound.0 sound.1 does.0.1 does.0.3
+one_follows (took (Leaving last _)) old new id sound does = trimmed _ _ id last sound.0 sound.1 does.0.2 does.0.4
 one_follows (opened at_ ends) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (sent (Fields ends) does.7)) does.8 (grind only (does.2, does.4))
+    only_one _ _ at_ id (one_edge _ _ (sent (Fields ends) does.8)) does.9 (grind only (does.3, does.5))
 one_follows (took (Bytes at_ _ ends)) old new id sound does =
     only_one _ _ at_ id (one_edge _ _ (received (Content ends) does.0.0.0)) does.0.0.1 does.0.0.2
 one_follows (took (Trailers at_ _)) old new id sound does =
@@ -244,7 +244,7 @@ pub numbers_rise : NumbersRise
 unfolding Life Rising
 numbers_rise old new [] life = tt
 numbers_rise old new (opened id ends ∷ later) (next, does, sound, life) =
-    (does.2, does.1, lower _ _ later (grind only does) (numbers_rise next new later life))
+    (does.3, does.2, lower _ _ later (grind only does) (numbers_rise next new later life))
 numbers_rise old new (sent_data a1 a2 a3 a4 ∷ later) (next, does, sound, life) =
     lower _ _ later (last_rises (sent_data a1 a2 a3 a4) old next does) (numbers_rise next new later life)
 numbers_rise old new (sent_fields a1 a2 ∷ later) (next, does, sound, life) =
@@ -418,3 +418,31 @@ all_wait old new id (done ∷ later) (next, does, sound, life) none early =
 pub answer_comes_first : AnswerComesFirst
 answer_comes_first old next new id ends life opened_ lives none =
     all_wait next new id life lives none (grind (opened_))
+
+one_leaves : (done : Done) (old new : Connection) → Does done old new → old.leaving ≡ true
+    → (new.leaving ≡ true) × (openings done ≡ 0)
+one_leaves (took Wait) old new does leaving = grind (does, leaving)
+one_leaves (took Nothing) old new does leaving = grind (does, leaving)
+one_leaves (took (Request _ _ _)) old new does leaving = grind (does, leaving)
+one_leaves (took (Response _ _ _)) old new does leaving = grind (does, leaving)
+one_leaves (took (Interim _ _)) old new does leaving = grind (does, leaving)
+one_leaves (took (Bytes _ _ _)) old new does leaving = grind (does, leaving)
+one_leaves (took (Trailers _ _)) old new does leaving = grind (does, leaving)
+one_leaves (took (Gone _ _)) old new does leaving = grind (does, leaving)
+one_leaves (took (Room _ _)) old new does leaving = grind (does, leaving)
+one_leaves (took (Start _ _)) old new does leaving = grind (does, leaving)
+one_leaves (took (Leaving _ _)) old new does leaving = grind (does, leaving)
+one_leaves (took (Over _)) old new does leaving = grind (does, leaving)
+one_leaves (opened _ _) old new does leaving = grind (does, leaving)
+one_leaves (sent_data _ _ _ _) old new does leaving = grind (does, leaving)
+one_leaves (sent_fields _ _) old new does leaving = grind (does, leaving)
+one_leaves (sent_reset _) old new does leaving = grind (does, leaving)
+one_leaves (forgave _) old new does leaving = grind (does, leaving)
+one_leaves (other) old new does leaving = grind (does, leaving)
+
+pub none_after_leaving : NoneAfterLeaving
+unfolding Life all
+none_after_leaving old new [] leaving life = refl
+none_after_leaving old new (done ∷ later) leaving (next, does, sound, life) =
+    let one = one_leaves done old next does leaving in
+    grind (one.1, none_after_leaving next new later one.0 life)

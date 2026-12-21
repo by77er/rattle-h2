@@ -124,7 +124,8 @@ impl State {
     {
         match event {
             Event::Wait => Step::Wait,
-            Event::Nothing => Step::Again,
+            // The last three only come to a client.
+            Event::Nothing | Event::Response { .. } | Event::Interim { .. } | Event::Leaving { .. } => Step::Again,
             Event::Request { stream, fields, ends } => self.begin(stream, fields, ends),
             Event::Bytes { stream, bytes, ends } => {
                 self.add_bytes(stream, bytes, ends, wakers);

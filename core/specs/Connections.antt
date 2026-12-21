@@ -21,9 +21,13 @@ from std.List use List, [], ◌++◌, ◌∷◌
 abbrev pub Quiet : (old new : Streams) → Type 0
 Quiet old new = (old.last ≤ new.last) × ((id : ℕ) → at new.list id ≡ at old.list id)
 
+-- Once a connection is ending, it stays so.
+abbrev pub StaysLeaving : (old new : Connection) → Type 0
+StaysLeaving old new = old.leaving ≡ true → new.leaving ≡ true
+
 -- A connection stays a client's or a server's, and only settings change how many streams a client may have.
 abbrev pub SameSide : (old new : Connection) → Type 0
-SameSide old new = (new.is_client ≡ old.is_client) × (new.limit ≡ old.limit)
+SameSide old new = (new.is_client ≡ old.is_client) × (new.limit ≡ old.limit) × StaysLeaving old new
 
 -- What may be sent hasn't changed, and nor has the side.
 abbrev pub SameWindow : (old new : Connection) → Type 0
@@ -61,7 +65,7 @@ Says (Response id fields ends) old new =
 Says (Interim id fields) old new =
     (old.is_client ≡ true) × Received id (Fields false) old new × IsOpen id old × Waited id true true old new
 Says (Leaving last code) old new =
-    (old.is_client ≡ true) × (new.streams.last ≡ old.streams.last) × SameWindow old new
+    (old.is_client ≡ true) × (new.leaving ≡ true) × (new.streams.last ≡ old.streams.last) × SameWindow old new
     × ((id : ℕ) → at new.streams.list id ≡ cond (leb id last) (at old.streams.list id) None)
 Says (Bytes id bytes ends) old new =
     Received id (Content ends) old new × IsOpen id old × Waited id false false old new
@@ -74,7 +78,7 @@ Says (Room id by) old new =
       ⊎ ((id ≡ 0 → ⊥) × (new.window ≡ old.window) × Granted by (at old.streams.list id) (at new.streams.list id)))
 Says (Start size limit) old new =
     Quiet old.streams new.streams × (new.window ≡ old.window) × (new.start ≡ size) × (new.is_client ≡ old.is_client)
-    × (new.limit ≡ limit)
+    × (new.limit ≡ limit) × StaysLeaving old new
 Says (Over code) old new = (new.streams.list ≡ []) × (old.streams.last ≤ new.streams.last) × SameWindow old new
 
 -- The value that these settings give to this name: that of the last entry with it, and otherwise what it was (6.5.3).
@@ -134,7 +138,7 @@ Sent id act old new =
 -- A client's request on a stream of its own (5.1.1): the number is odd, and higher than any before.
 abbrev pub Opened : (id : ℕ) → (ends : Bool) → (old new : Connection) → Type 0
 Opened id ends old new =
-    (old.is_client ≡ true) × (id % 2 ≡ 1) × (old.streams.last < id) × (id < 2147483648) × (new.streams.last ≡ id)
+    (old.is_client ≡ true) × (old.leaving ≡ false) × (id % 2 ≡ 1) × (old.streams.last < id) × (id < 2147483648) × (new.streams.last ≡ id)
     × (waits_in new.streams id ≡ true)
     × (phase_in old.streams id ≡ Idle) × Sends (phase_in old.streams id) (Fields ends) (phase_in new.streams id)
     × OnlyAt id old.streams new.streams × SameWindow old new × (new.credit ≡ old.credit)

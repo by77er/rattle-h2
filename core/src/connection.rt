@@ -612,7 +612,7 @@ impl Connection {
     /// Whether a client may send another request now.
     pub fn can_open(&self) -> bool
         ensures {
-            result ≡ true → (self.now.is_client ≡ true) × (length self.now.streams.list < self.now.limit) × (length self.now.streams.list < 100)
+            result ≡ true → (self.now.is_client ≡ true) × (self.now.leaving ≡ false) × (length self.now.streams.list < self.now.limit) × (length self.now.streams.list < 100)
             × (self.now.streams.last < 2147483646)
         }
     {

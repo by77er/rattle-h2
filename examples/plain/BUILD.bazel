@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "plain",
+    o3 = True,
+    # The library carries the proofs. This way a trial of the program takes seconds.
+    proved = False,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core:h2_core",
+        "@rattle//library/std",
+    ],
+)

@@ -1,0 +1,216 @@
+//! A client on a blocking socket, for trying the core against servers.
+//!
+//!     plain PORT TIMES METHOD PATH LENGTH [METHOD PATH LENGTH]...
+//!
+//! It sends each request this many times, on as many streams at once as it may, each with a body of so many bytes. For
+//! each answer it prints the method, the path, the status, the length of the body and a checksum. A request that the
+//! server is known not to have done anything with is sent again, on a new connection if this one is ending.
+
+#![targets("x86_64-linux")]
+
+use h2_core::connection::{Connection, Event};
+use h2_core::fault::REFUSED_STREAM;
+use h2_core::hpack::table::Field;
+use std::env;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::println;
+use std::string::String;
+use std::vec::Vec;
+
+#[derive(Clone, Drop)]
+struct Wish {
+    method: String,
+    path: String,
+    length: usize,
+}
+
+#[derive(Drop)]
+struct Call {
+    stream: u32,
+    wish: Wish,
+    sent: usize,
+    status: String,
+    interim: usize,
+    trailers: usize,
+    got: usize,
+    sum: u32,
+}
+
+fn field(name: &[u8], value: &[u8]) -> Field {
+    Field { name: name.to_vec(), value: value.to_vec() }
+}
+
+fn show(call: &Call, how: &str) {
+    println!(
+        "{how} {} {} {} {} {} interim {} trailers {}",
+        call.wish.method, call.wish.path, call.status, call.got, call.sum, call.interim, call.trailers
+    );
+}
+
+fn status_of(fields: &[Field]) -> String {
+    for field in fields {
+        if field.name.as_slice() == b":status" {
+            return String::from_utf8_lossy(&field.value).into_owned();
+        }
+    }
+    String::new()
+}
+
+fn find(calls: &[Call], stream: u32) -> Option<usize> {
+    calls.iter().position(|call| call.stream == stream)
+}
+
+/// Runs one connection until it is over or everything has its answer.
+#[unconfined]
+fn talk(address: &SocketAddr, wishes: &mut Vec<Wish>) {
+    let mut socket = TcpStream::connect(address).expect("no connection");
+    let mut core = Connection::client();
+    let mut calls: Vec<Call> = Vec::new();
+    let mut input: Vec<u8> = Vec::new();
+    let mut buffer = Vec::zeroed(16_384);
+    let mut most = 0;
+    let mut settled = false;
+    let mut is_over = false;
+    loop {
+        // One request may go before the settings come, as RFC 9113, 3.4 allows.
+        while !wishes.is_empty() && core.can_open() && (settled || calls.is_empty()) {
+            let wish = wishes.pop().unwrap();
+            let length = std::format!("{}", wish.length);
+            let mut fields = Vec::new();
+            fields.push(field(b":method", wish.method.as_bytes()));
+            fields.push(field(b":scheme", b"http"));
+            fields.push(field(b":path", wish.path.as_bytes()));
+            fields.push(field(b":authority", b"127.0.0.1"));
+            if wish.length > 0 {
+                fields.push(field(b"content-length", length.as_bytes()));
+            }
+            let stream = core.open(&fields, wish.length == 0).expect("a request that can't be sent");
+            calls.push(Call { stream, wish, sent: 0, status: String::new(), interim: 0, trailers: 0, got: 0, sum: 1 });
+        }
+        if core.open_streams() > most {
+            most = core.open_streams();
+        }
+        for call in &mut calls {
+            while call.sent < call.wish.length && core.output_len() < 1_000_000 {
+                let left = call.wish.length - call.sent;
+                let part = Vec::zeroed(if left < 16_384 { left } else { 16_384 });
+                match core.send_data(call.stream, &part, left <= 16_384) {
+                    Some(count) if count > 0 => call.sent += count,
+                    _ => break,
+                }
+            }
+        }
+        if calls.is_empty() && (wishes.is_empty() || !core.can_open()) {
+            core.leave();
+            is_over = true;
+        }
+        socket.write_all(&core.take_output()).expect("the server doesn't listen");
+        if is_over {
+            println!("most {most}");
+            return;
+        }
+        let count = socket.read(&mut buffer).expect("the server doesn't talk");
+        if count == 0 {
+            core.close(0);
+        }
+        input.extend_from_slice(&buffer[..count]);
+        let mut used = 0;
+        loop {
+            let (took, event) = core.step(&input[used..]);
+            used += took;
+            match event {
+                Event::Wait => break,
+                Event::Response { stream, fields, ends } => {
+                    let place = find(&calls, stream).expect("a response to nothing");
+                    calls[place].status = status_of(&fields);
+                    if ends {
+                        show(&calls.remove(place), "done");
+                    }
+                }
+                Event::Interim { stream, .. } => {
+                    let place = find(&calls, stream).expect("an early response to nothing");
+                    calls[place].interim += 1;
+                }
+                Event::Bytes { stream, bytes, ends } => {
+                    let place = find(&calls, stream).expect("a body of nothing");
+                    let call = &mut calls[place];
+                    call.got += bytes.len();
+                    for &byte in &bytes {
+                        call.sum = call.sum.wrapping_mul(31).wrapping_add(byte as u32);
+                    }
+                    core.consumed(stream, bytes.len());
+                    if ends {
+                        show(&calls.remove(place), "done");
+                    }
+                }
+                Event::Trailers { stream, fields } => {
+                    let place = find(&calls, stream).expect("trailers of nothing");
+                    calls[place].trailers += fields.len();
+                    show(&calls.remove(place), "done");
+                }
+                Event::Gone { stream, code } => {
+                    if let Some(place) = find(&calls, stream) {
+                        let call = calls.remove(place);
+                        if code == REFUSED_STREAM {
+                            show(&call, "refused");
+                            wishes.push(call.wish);
+                        } else {
+                            show(&call, &std::format!("gone {code}"));
+                        }
+                    }
+                }
+                Event::Leaving { last, code } => {
+                    println!("leaving {last} {code}");
+                    let mut place = 0;
+                    while place < calls.len() {
+                        if calls[place].stream > last {
+                            wishes.push(calls.remove(place).wish);
+                        } else {
+                            place += 1;
+                        }
+                    }
+                }
+                Event::Start { limit, .. } => {
+                    println!("limit {limit}");
+                    settled = true;
+                }
+                Event::Over { code } => {
+                    println!("over {code}");
+                    for call in &calls {
+                        show(call, "cut");
+                    }
+                    let _ = socket.write_all(&core.take_output());
+                    return;
+                }
+                Event::Nothing | Event::Room { .. } | Event::Request { .. } => {}
+            }
+        }
+        input.drain(..used);
+    }
+}
+
+#[unconfined]
+fn main() {
+    let mut arguments = env::args().skip(1);
+    let port: u16 = arguments.next().unwrap().parse().unwrap();
+    let times: usize = arguments.next().unwrap().parse().unwrap();
+    let mut some = Vec::new();
+    while let (Some(method), Some(path), Some(length)) = (arguments.next(), arguments.next(), arguments.next()) {
+        some.push(Wish { method, path, length: length.parse().unwrap() });
+    }
+    let mut wishes = Vec::new();
+    for _ in 0..times {
+        for wish in &some {
+            wishes.push(wish.clone());
+        }
+    }
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut before = wishes.len() + 1;
+    // Each connection has to get something done.
+    while !wishes.is_empty() && wishes.len() < before {
+        before = wishes.len();
+        talk(&address, &mut wishes);
+    }
+    println!("left {}", wishes.len());
+}

@@ -135,6 +135,11 @@ FollowsTheDiagram = (old new : Connection) (life : List Done) → Sound old → 
 abbrev pub NumbersRise : Type 0
 NumbersRise = (old new : Connection) (life : List Done) → Life life old new → Rising old.streams.last life
 
+-- Of a client: after a GOAWAY, or once it has said that it leaves, it sends no request any more (6.8).
+abbrev pub NoneAfterLeaving : Type 0
+NoneAfterLeaving = (old new : Connection) (life : List Done) → old.leaving ≡ true → Life life old new
+    → all openings life ≡ 0
+
 -- Of a client: once a request has had its response, no second one is ever given for it.
 abbrev pub AnsweredOnce : Type 0
 AnsweredOnce = (next new : Connection) (id : ℕ) (life : List Done)
