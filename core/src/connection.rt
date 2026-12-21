@@ -724,6 +724,11 @@ impl Connection {
         self.streams.get(stream).is_some()
     }
 
+    /// The highest stream that the peer has begun: it rises with each new request that a server is sent.
+    pub fn begun(&self) -> u32 {
+        self.last_of_peer()
+    }
+
     pub fn open_streams(&self) -> usize
         ensures { result ≡ length self.now.streams.list }
     {

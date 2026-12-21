@@ -305,6 +305,13 @@ impl State {
         self.core.open_streams() == 0 && self.boxes.len() == 0
     }
 
+    /// The highest stream that the peer has begun.
+    #[total]
+    #[never_panics]
+    pub(crate) fn begun(&self) -> u32 {
+        self.core.begun()
+    }
+
     /// Whether the connection has said that it takes no more requests, and those it had are answered.
     #[total]
     #[never_panics]

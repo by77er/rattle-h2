@@ -48,8 +48,10 @@ pub(crate) struct Drive<T: Transport + Drop> {
     is_closed: bool,
     /// After how many quiet milliseconds the connection ends, if at all.
     idle: Option<u64>,
-    /// When the connection was last heard from or busy.
+    /// When the connection was last busy, or was sent a new request.
     heard: u64,
+    /// The highest stream that the peer had begun then. Other input, such as a PING or a byte at a time, doesn't count.
+    begun: u32,
     alarm: Option<Alarm>,
     ghost within: { (used ≤ length input) × (written ≤ length output) },
 }
@@ -62,6 +64,7 @@ impl<T: Transport + Drop> Drive<T> {
             clock,
             idle: None,
             heard,
+            begun: 0,
             alarm: None,
             state: Arc::new(Lock::new(state)),
             input: Vec::new(),
@@ -75,7 +78,7 @@ impl<T: Transport + Drop> Drive<T> {
     }
 
     /// Ends the connection in good order once it has been quiet for this many milliseconds: no stream open, no request held by
-    /// the program, and nothing read. It needs a clock that can wait.
+    /// the program, and no new request. Other input doesn't count. It needs a clock that can wait.
     pub(crate) fn set_idle(&mut self, millis: u64) {
         self.idle = Some(millis);
     }
@@ -88,10 +91,15 @@ impl<T: Transport + Drop> Drive<T> {
             return false;
         };
         let now = self.clock.millis();
-        if !self.state.with(|state| total_if { ⊤ } panics_only_if { ⊥ } { state.is_quiet() }) {
+        let is_quiet = self.state.with(|state| total_if { ⊤ } panics_only_if { ⊥ } { state.is_quiet() });
+        let begun = self.state.with(|state| total_if { ⊤ } panics_only_if { ⊥ } { state.begun() });
+        if !is_quiet || begun != self.begun {
+            self.begun = begun;
             self.heard = now;
             self.alarm = None;
-            return false;
+            if !is_quiet {
+                return false;
+            }
         }
         let quiet = now.saturating_sub(self.heard);
         if quiet >= idle {
@@ -167,9 +175,7 @@ impl<T: Transport + Drop> Drive<T> {
                         with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.end(CANCEL, wakers) });
                         self.over = Some(NO_ERROR);
                     }
-                    Poll::Ready(Ok(_)) => {
-                        self.heard = self.clock.millis();
-                    }
+                    Poll::Ready(Ok(_)) => {}
                     Poll::Ready(Err(error)) => return Poll::Ready(Some(Err(self.lose(error)))),
                     Poll::Pending => {
                         if let Some(error) = self.broken.take() {

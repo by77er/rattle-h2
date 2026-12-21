@@ -369,9 +369,68 @@ def quiet():
     silent.close()
 
 
+def chatty():
+    """A client that sends a PING each second but never asks is let go after five seconds."""
+    client = Client()
+    client.socket.settimeout(1)
+    began = time.time()
+    while time.time() - began < 15:
+        if client.core.state_machine.state != h2.connection.ConnectionState.CLOSED:
+            client.core.ping(b"stillhi!")
+            try:
+                client.flush()
+            except OSError:
+                break
+        try:
+            if not client.pump():
+                break
+        except socket.timeout:
+            pass
+        except OSError:
+            break
+    took = time.time() - began
+    assert client.core.state_machine.state == h2.connection.ConnectionState.CLOSED, f"still open after {took:.1f} s"
+    assert 4.5 < took < 8, took
+
+
+def trickle():
+    """A client that sends its preface a byte at a time is let go after five seconds."""
+    raw = socket.create_connection(("127.0.0.1", PORT), timeout=20)
+    raw.settimeout(0.5)
+    preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" * 2
+    began = time.time()
+    over = None
+    for byte in preface:
+        try:
+            raw.sendall(bytes([byte]))
+            if raw.recv(65536) == b"":
+                over = time.time() - began
+                break
+        except socket.timeout:
+            pass
+        except OSError:
+            over = time.time() - began
+            break
+    raw.close()
+    assert over is not None, "still open after the whole preface, twice over"
+    assert 4.5 < over < 8, over
+
+
+def steady():
+    """A client that asks every three seconds stays, though no request is ever open for five."""
+    client = Client()
+    for _ in range(5):
+        client.finish(client.request("/"))
+        time.sleep(3)
+    client.finish(client.request("/"))
+    assert client.core.state_machine.state != h2.connection.ConnectionState.CLOSED, client.over
+    client.socket.close()
+
+
 CHECKS = [
     hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset, rapid_reset_slow, slow_leavers,
     leaving_costs_come_back, crowd, late_trailers, last_never_rises, wrong_response, large_fields, bomb, quiet,
+    chatty, trickle, steady,
 ]
 
 random.seed(7)
