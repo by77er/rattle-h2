@@ -114,6 +114,19 @@ pub static ENTRIES: [(&[u8], &[u8]); 61] = [
 {chr(10).join(f"    ({quoted(name)}, {quoted(value)})," for name, value in table)}
 ];
 """
+    octets = lambda string: "[ " + ", ".join(str(byte) for byte in string.encode()) + " ]" if string else "[]"
+    lines = [f"    -- {name}{': ' * bool(value)}{value}\n    ({octets(name)}, {octets(value)})" for name, value in table]
+    body = ",\n".join(line for line in lines)
+    yield "core/specs/StaticTable.antt", f"""-- {head}
+from RattleGenerated.Prelude use ℕ
+from std.List use List, [], ◌∷◌
+
+-- Appendix A: the names and values of the static table, as bytes. The first has the index 1.
+unfoldable pub static_table : List (List ℕ × List ℕ)
+static_table = [
+{body}
+  ]
+"""
 
 
 def main():

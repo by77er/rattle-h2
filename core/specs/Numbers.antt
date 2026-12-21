@@ -1,0 +1,51 @@
+-- Whole numbers in HPACK (RFC 7541, 5.1). `number` reads one, and `number_of` is how the RFC's pseudocode writes it.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≡◌, ◌⊎◌, ⊤
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, ltb
+from native.List use drop, get_or, length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- 2^N - 1, for a prefix of N bits. HPACK's prefixes have 4 to 7 bits.
+abbrev pub IsMask : ℕ → Type 0
+IsMask mask = (mask ≡ 15) ⊎ (mask ≡ 31) ⊎ (mask ≡ 63) ⊎ (mask ≡ 127)
+
+-- What code found is what a spec found, where the bytes after it are a part of the same slice.
+abbrev pub same_rest : {A : Type 0} → Option (A × RefValue (List ℕ)) → Option (A × List ℕ) → Type 0
+same_rest (Some (value, rest)) (Some (its_value, its_rest)) = (value ≡ its_value) × (rest.now ≡ its_rest)
+same_rest None None = ⊤
+same_rest _ _ = ⊥
+
+abbrev pub with_first : (first : ℕ) → Option (ℕ × List ℕ) → Option (ℕ × List ℕ)
+with_first first (Some (more, rest)) = Some (first % 128 + more * 128, rest)
+with_first _ None = None
+
+-- At most `left` octets, of which each but the last has its highest bit set. The lowest bits come first.
+unfoldable pub later_octets : (left : ℕ) → List ℕ → Option (ℕ × List ℕ)
+later_octets zero _ = None
+later_octets (suc left) bytes =
+    let first = get_or bytes 0 0 in
+    cond (eqb (length bytes) 0) None
+      (cond (ltb first 128) (Some (first, drop 1 bytes)) (with_first first (later_octets left (drop 1 bytes))))
+
+abbrev pub on_top_of : (start : ℕ) → Option (ℕ × List ℕ) → Option (ℕ × List ℕ)
+on_top_of start (Some (more, rest)) = Some (start + more, rest)
+on_top_of _ None = None
+
+abbrev pub number : (mask : ℕ) → List ℕ → Option (ℕ × List ℕ)
+number mask bytes =
+    let start = get_or bytes 0 0 % (mask + 1) in
+    cond (eqb (length bytes) 0) None
+      (cond (ltb start mask) (Some (start, drop 1 bytes)) (on_top_of start (later_octets 4 (drop 1 bytes))))
+
+-- ---- Writing one
+
+-- `left` is only there for the recursion to end, and no value needs more than itself.
+unfoldable pub later_of : (left value : ℕ) → List ℕ
+later_of zero value = [ value ]
+later_of (suc left) value = cond (ltb value 128) [ value ] ((value % 128 + 128) ∷ later_of left (value / 128))
+
+abbrev pub number_of : (high mask value : ℕ) → List ℕ
+number_of high mask value =
+    cond (ltb value mask) [ high + value ] ((high + mask) ∷ later_of value (value - mask))

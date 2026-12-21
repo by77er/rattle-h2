@@ -1,0 +1,61 @@
+//! Whole numbers (RFC 7541, 5.1).
+
+ghost { from Rattle.h2_core.specs.Numbers use IsMask, later_octets, number, number_of, same_rest };
+
+use std::vec::Vec;
+
+/// The octets after the first, of which it takes at most `left`.
+fn read_later<'a>(bytes: &'a [u8], left: u8) -> Option<(u32, &'a [u8])>
+    requires { left ≤ 4 }
+    ensures { same_rest result (later_octets left bytes.now) }
+{
+    if left == 0 || bytes.len() == 0 {
+        None
+    } else if bytes[0] < 128 {
+        Some((bytes[0] as u32, &bytes[1..]))
+    } else {
+        match read_later(&bytes[1..], left - 1) {
+            Some((more, rest)) => Some((bytes[0] as u32 % 128 + more * 128, rest)),
+            None => None,
+        }
+    }
+}
+
+/// A number whose prefix can be up to `mask`, and the bytes after it. The first byte's higher bits aren't part of it.
+///
+/// It takes at most four octets after the first, so the number is less than 2^28 + 256.
+pub fn read<'a>(bytes: &'a [u8], mask: u8) -> Option<(u32, &'a [u8])>
+    requires { IsMask mask }
+    ensures { same_rest result (number mask bytes.now) }
+{
+    if bytes.len() == 0 {
+        return None;
+    }
+    let start = bytes[0] as u32 % (mask as u32 + 1);
+    if start < mask as u32 {
+        Some((start, &bytes[1..]))
+    } else {
+        match read_later(&bytes[1..], 4) {
+            Some((more, rest)) => Some((start + more, rest)),
+            None => None,
+        }
+    }
+}
+
+/// Adds a number, whose first byte also has these higher bits.
+pub fn put(out: &mut Vec<u8>, high: u8, mask: u8, value: u32)
+    requires { IsMask mask × (high + mask < 256) }
+    ensures { out.new ≡ out.old ++ number_of high mask value }
+{
+    if value < mask as u32 {
+        out.push(high + value as u8);
+        return;
+    }
+    out.push(high + mask);
+    let mut value = value - mask as u32;
+    while value >= 128 {
+        out.push((value % 128 + 128) as u8);
+        value /= 128;
+    }
+    out.push(value as u8);
+}

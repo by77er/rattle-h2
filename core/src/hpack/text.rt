@@ -1,0 +1,38 @@
+//! Strings (RFC 7541, 5.2).
+
+ghost { from Rattle.h2_core.specs.Strings use string, string_of };
+ghost { from Rattle.h2_core.specs.Numbers use same_rest };
+
+use super::number;
+use crate::huffman;
+use std::vec::Vec;
+
+/// A string, and the bytes after it.
+pub fn read<'a>(bytes: &'a [u8]) -> Option<(Vec<u8>, &'a [u8])>
+    ensures { same_rest result (string bytes.now) }
+{
+    match number::read(bytes, 127) {
+        Some((length, rest)) if length as usize <= rest.len() => {
+            let code = &rest[..length as usize];
+            let rest = &rest[length as usize..];
+            if bytes[0] < 128 {
+                Some((code.to_vec(), rest))
+            } else {
+                match huffman::decode(code) {
+                    Some(text) => Some((text, rest)),
+                    None => None,
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Adds a string as it is, with no Huffman code.
+pub fn put(out: &mut Vec<u8>, text: &[u8])
+    requires { length text.now < 268435456 }
+    ensures { out.new ≡ out.old ++ string_of text.now }
+{
+    number::put(out, 0, 127, text.len() as u32);
+    out.extend_from_slice(text);
+}

@@ -1,0 +1,102 @@
+//! The tables of header fields (RFC 7541, 2.3 and 4).
+
+ghost { from native.Bool use leb };
+ghost { from Rattle.h2_core.specs.Tables use added, evicted, found, all_sizes, size_of };
+
+use super::entries::ENTRIES;
+use std::vec::Vec;
+
+/// The most that the dynamic table may hold: what SETTINGS_HEADER_TABLE_SIZE is unless a server changes it.
+pub const MOST: u32 = 4096;
+
+/// A header field.
+#[derive(Clone, Debug, Drop, PartialEq, Eq)]
+pub struct Field {
+    pub name: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+impl Field {
+    /// Its size as HPACK counts it.
+    pub fn size(&self) -> usize
+        requires { size_of self.now < 2 ^ 32 }
+        ensures { result ≡ size_of self.now }
+    {
+        self.name.len() + self.value.len() + 32
+    }
+
+    /// Whether its size is at most this.
+    pub fn fits(&self, room: usize) -> bool
+        ensures { result ≡ leb (size_of self.now) room }
+    {
+        room >= 32 && self.name.len() <= room - 32 && self.value.len() <= room - 32 - self.name.len()
+    }
+}
+
+/// The dynamic table, with the oldest field first.
+pub struct Table {
+    fields: Vec<Field>,
+    size: usize,
+    limit: usize,
+    ghost sound: { (size ≡ all_sizes fields) × (size ≤ limit) × (limit ≤ 4096) },
+}
+
+impl Table {
+    pub fn new() -> Table
+        ensures { (result.fields ≡ []) × (result.limit ≡ 4096) }
+    {
+        Table { fields: Vec::new(), size: 0, limit: MOST as usize }
+    }
+
+    /// Removes the oldest fields, until the rest has at most this size.
+    fn evict(&mut self, room: usize)
+        ensures { (self.new.fields ≡ evicted room self.old.fields) × (self.new.limit ≡ self.old.limit) }
+    {
+        while self.size > room && self.fields.len() > 0 {
+            let oldest = self.fields.remove(0);
+            self.size -= oldest.size();
+        }
+    }
+
+    /// Adds a field. One that is larger than the whole table only empties it.
+    pub fn add(&mut self, field: Field)
+        requires { size_of field < 2 ^ 32 }
+        ensures { (self.new.fields ≡ added self.old.limit field self.old.fields) × (self.new.limit ≡ self.old.limit) }
+    {
+        let size = field.size();
+        if size > self.limit {
+            self.fields.clear();
+            self.size = 0;
+        } else {
+            self.evict(self.limit - size);
+            self.fields.push(field);
+            self.size += size;
+        }
+    }
+
+    /// A dynamic table size update (6.3).
+    pub fn resize(&mut self, limit: u32)
+        requires { limit ≤ 4096 }
+        ensures { (self.new.fields ≡ evicted limit self.old.fields) × (self.new.limit ≡ limit) }
+    {
+        self.evict(limit as usize);
+        self.limit = limit as usize;
+    }
+
+    /// The field with this index: first those of the static table from 1, and then the dynamic ones, the newest first.
+    pub fn find(&self, index: u32) -> Option<Field>
+        ensures { result ≡ found self.now.fields index }
+    {
+        let index = index as usize;
+        if index == 0 {
+            None
+        } else if index <= 61 {
+            let (name, value) = ENTRIES[index - 1];
+            Some(Field { name: name.to_vec(), value: value.to_vec() })
+        } else if index - 61 <= self.fields.len() {
+            Some(self.fields[self.fields.len() - (index - 61)].clone())
+        } else {
+            None
+        }
+    }
+}

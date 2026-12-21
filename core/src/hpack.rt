@@ -1,0 +1,6 @@
+//! HPACK, which packs header fields (RFC 7541).
+
+pub mod entries;
+pub mod number;
+pub mod table;
+pub mod text;

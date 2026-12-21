@@ -1,0 +1,43 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Numbers {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.h2_core.crate.needs {𝓁} use
+    hpack-number-put-loop-value-init-goal, hpack-number-put-loop-value-preserved-goal, hpack-number-put-returns-goal,
+    hpack-number-read-overflow_add-result-goal, hpack-number-read_later-overflow_add-result-goal,
+    hpack-number-read_later-overflow_mul-result-goal, hpack-number-read_later-returns-goal
+from Rattle.h2_core.crate.proofs.NumberLaws use enough, last_step, later_small, one_step
+from Rattle.h2_core.specs.Numbers use later_octets
+from RattleGenerated.Prelude use ◌-◌, ◌/◌
+from native.Nat use pow-le-pow_right
+from std.List use append_assoc
+
+pub hpack-number-read_later-overflow_mul-result : hpack-number-read_later-overflow_mul-result-goal
+hpack-number-read_later-overflow_mul-result known =
+    grind (later_small (known.args.left - 1), pow-le-pow_right {n = 128})
+
+pub hpack-number-read_later-overflow_add-result : hpack-number-read_later-overflow_add-result-goal
+hpack-number-read_later-overflow_add-result known =
+    grind (later_small (known.args.left - 1), pow-le-pow_right {n = 128})
+
+pub hpack-number-read_later-returns : hpack-number-read_later-returns-goal
+unfolding later_octets
+hpack-number-read_later-returns known = grind
+
+pub hpack-number-read-overflow_add-result : hpack-number-read-overflow_add-result-goal
+hpack-number-read-overflow_add-result known = grind (later_small 4)
+
+pub hpack-number-put-loop-value-init : hpack-number-put-loop-value-init-goal
+hpack-number-put-loop-value-init known =
+    (grind, λ left enough_left.
+      grind (enough left known.args.value (known.args.value - known.args.mask), append_assoc))
+
+pub hpack-number-put-loop-value-preserved : hpack-number-put-loop-value-preserved-goal
+hpack-number-put-loop-value-preserved known =
+    let value = known.loop-value.value in
+    (grind, λ left enough_left.
+      grind (known.loop-value.invariant.1 value omega, one_step value value, enough left (value / 128) (value / 128),
+        append_assoc))
+
+pub hpack-number-put-returns : hpack-number-put-returns-goal
+hpack-number-put-returns known =
+    let value = known.loop-value.value in
+    grind (known.loop-value.invariant.1 value omega, last_step value value)

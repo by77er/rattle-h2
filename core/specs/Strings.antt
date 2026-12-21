@@ -1,0 +1,26 @@
+-- Strings in HPACK (RFC 7541, 5.2).
+from Rattle.h2_core.specs.Huffman use decoded
+from Rattle.h2_core.specs.Numbers use number, number_of
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌≡◌
+from native.Bool use leb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+abbrev pub before : Option (List ℕ) → List ℕ → Option (List ℕ × List ℕ)
+before (Some text) rest = Some (text, rest)
+before None _ = None
+
+abbrev pub cut : (first : ℕ) → Option (ℕ × List ℕ) → Option (List ℕ × List ℕ)
+cut first (Some (count, rest)) =
+    cond (leb count (length rest))
+      (before (cond (ltb first 128) (Some (take count rest)) (decoded (take count rest))) (drop count rest))
+      None
+cut _ None = None
+
+abbrev pub string : List ℕ → Option (List ℕ × List ℕ)
+string bytes = cut (get_or bytes 0 0) (number 127 bytes)
+
+-- A string with no Huffman code.
+abbrev pub string_of : (text : List ℕ) → List ℕ
+string_of text = number_of 0 127 (length text) ++ text

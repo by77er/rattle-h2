@@ -9,5 +9,6 @@
 pub mod fault;
 pub mod flow;
 pub mod frame;
+pub mod hpack;
 pub mod huffman;
 pub mod phase;

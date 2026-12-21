@@ -1,7 +1,10 @@
 pub mod BitLaws
 pub mod Codes
 pub mod Flows
+pub mod HeaderTables
 pub mod HuffmanLaws
 pub mod HuffmanPaths
+pub mod NumberLaws
+pub mod Numbers
 pub mod Rules
 pub from Rattle.h2_core.crate.proofs.Rules use lists as default_tactic

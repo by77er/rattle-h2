@@ -1,0 +1,30 @@
+from Prim.Native.Nat use suc, zero
+from Rattle.h2_core.specs.Numbers use later_octets, later_of, number, number_of
+from RattleGenerated.Prelude use None, Some, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl
+
+pub later_small : (left : ℕ) (bytes : List ℕ) (value : ℕ) (rest : List ℕ)
+    → later_octets left bytes ≡ Some (value, rest) → value < 128 ^ left
+unfolding later_octets
+later_small zero bytes value rest is = grind only is
+later_small (suc left) bytes value rest is = grind (later_small left)
+
+-- What is written doesn't depend on `left`, if there is enough.
+pub enough : (left more value : ℕ) → value ≤ left → value ≤ more → later_of left value ≡ later_of more value
+unfolding later_of
+enough zero zero value a b = refl
+enough zero (suc more) value a b = grind
+enough (suc left) zero value a b = grind
+enough (suc left) (suc more) value a b = grind (enough left more (value / 128))
+
+pub one_step : (left value : ℕ) → value ≤ left → 128 ≤ value
+    → later_of left value ≡ (value % 128 + 128) ∷ later_of (value / 128) (value / 128)
+unfolding later_of
+one_step zero value a b = absurd omega
+one_step (suc left) value a b = grind (enough left (value / 128) (value / 128))
+
+pub last_step : (left value : ℕ) → value < 128 → later_of left value ≡ [ value ]
+unfolding later_of
+last_step zero value a = refl
+last_step (suc left) value a = grind

@@ -1,0 +1,37 @@
+-- The tables of header fields (RFC 7541, 2.3 and 4).
+from Rattle.h2_core.specs.StaticTable use static_table
+from Rattle.h2_core.types use hpack-table-Field as Field
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- 4.1
+abbrev pub size_of : Field → ℕ
+size_of field = length field.name + length field.value + 32
+
+unfoldable pub all_sizes : List Field → ℕ
+all_sizes [] = 0
+all_sizes (field ∷ later) = size_of field + all_sizes later
+
+-- 4.3: what is left when the oldest fields are evicted until the size is at most `room`. The oldest field is first.
+unfoldable pub evicted : (room : ℕ) → List Field → List Field
+evicted room [] = []
+evicted room (field ∷ later) = cond (leb (all_sizes (field ∷ later)) room) (field ∷ later) (evicted room later)
+
+-- 4.4
+abbrev pub added : (limit : ℕ) → Field → List Field → List Field
+added limit field fields =
+    cond (leb (size_of field) limit) (evicted (limit - size_of field) fields ++ [ field ]) []
+
+abbrev pub entry : Option (List ℕ × List ℕ) → Option Field
+entry (Some (name, value)) = Some (record { name = name; value = value })
+entry None = None
+
+-- 2.3.3: the static table has the indexes 1 to 61, and after them come the dynamic fields, the newest first.
+abbrev pub found : (fields : List Field) (index : ℕ) → Option Field
+found fields index =
+    cond (eqb index 0) None
+      (cond (leb index 61) (entry (get_elem? static_table (index - 1)))
+        (cond (leb (index - 61) (length fields)) (get_elem? fields (length fields - (index - 61))) None))

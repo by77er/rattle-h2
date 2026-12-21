@@ -1,10 +1,13 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.h2_core.crate.given use huffman-decode-given, huffman-encode-given
+from Rattle.h2_core.crate.given use hpack-number-put-given, hpack-table-impl-Table-evict-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
 from Rattle.h2_core.specs.Bits use bits, low_bits
+from Rattle.h2_core.specs.Numbers use later_of, number_of
 from Rattle.h2_core.specs.Huffman use bytes_fed, coded, ones, start
+from Rattle.h2_core.specs.Tables use all_sizes, evicted
 from RattleGenerated.Prelude use Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bool use eqb
+from native.List use length
 from std.Bool use cond
 from std.List use ◌++◌
 
@@ -31,4 +34,24 @@ huffman-encode = record {
       × ((now.packer.count ≡ 0) ⊎ (now.packer.count ≡ now.packer-initial.count + count))
       × ((count ≡ 0) ⊎ (0 < now.packer-initial.count));
   loop-packer-measure = λ now. cond (eqb now.packer.count 0) 0 (8 - now.packer.count);
+}
+
+abbrev pub hpack-number-read_later-size {𝓁} : hpack-number-read_later-size-type {𝓁}
+hpack-number-read_later-size bytes left = left
+
+abbrev pub hpack-number-put {𝓁} : hpack-number-put-given {𝓁, _}
+hpack-number-put = record {
+  loop-value = λ now.
+      now.args.mask ≤ now.args.value
+      × ((left : ℕ) → now.value ≤ left
+        → now.out.old ++ later_of left now.value ≡ now.args.out.old ++ number_of now.args.high now.args.mask now.args.value);
+  loop-value-measure = λ now. now.value;
+}
+
+abbrev pub hpack-table-impl-Table-evict {𝓁} : hpack-table-impl-Table-evict-given {𝓁, _}
+hpack-table-impl-Table-evict = record {
+  loop-self = λ now.
+      (now.self.old.size ≡ all_sizes now.self.old.fields) × (now.self.old.size ≤ now.self.old.limit)
+      × (evicted now.room now.self.old.fields ≡ evicted now.room now.args.self.old.fields);
+  loop-self-measure = λ now. length now.self.fields;
 }

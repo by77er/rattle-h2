@@ -3,4 +3,8 @@ pub mod Flow
 pub mod Frames
 pub mod Huffman
 pub mod HuffmanCode
+pub mod Numbers
 pub mod Phases
+pub mod StaticTable
+pub mod Strings
+pub mod Tables
