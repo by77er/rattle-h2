@@ -10,6 +10,9 @@ pub mod HuffmanLaws
 pub mod HuffmanPaths
 pub mod NumberLaws
 pub mod Numbers
+pub mod PhaseLaws
 pub mod Rules
 pub mod SizeLaws
+pub mod StreamLaws
+pub mod Streams
 pub from Rattle.h2_core.crate.proofs.Rules use lists as default_tactic

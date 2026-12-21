@@ -1,0 +1,97 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Streams {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.h2_core.crate.needs {𝓁} use
+    streams-impl-Streams-add-invariant_of-self-goal, streams-impl-Streams-add-returns-clause-fit-goal,
+    streams-impl-Streams-add-returns-goal, streams-impl-Streams-all_fit-loop-one-preserved-goal,
+    streams-impl-Streams-all_fit-returns-goal, streams-impl-Streams-get-in_bounds-value-goal,
+    streams-impl-Streams-get-returns-goal, streams-impl-Streams-new-invariant_of-result-goal,
+    streams-impl-Streams-pass-invariant_of-self-goal, streams-impl-Streams-place-loop-place-preserved-goal,
+    streams-impl-Streams-place-returns-goal, streams-impl-Streams-put-remove_at-requires-goal,
+    streams-impl-Streams-remove-remove_at-requires-goal, streams-impl-Streams-remove_at-invariant_of-self-goal,
+    streams-impl-Streams-remove_at-returns-clause-fit-goal, streams-impl-Streams-remove_at-returns-goal,
+    streams-impl-Streams-replace_at-in_bounds-value-goal, streams-impl-Streams-replace_at-invariant_of-self-goal,
+    streams-impl-Streams-replace_at-returns-clause-fit-goal, streams-impl-Streams-replace_at-returns-goal
+from Rattle.h2_core.crate.proofs.Rules use lists
+from Rattle.h2_core.crate.proofs.StreamLaws use
+    added_at, added_between, added_fits, added_live, at_its_place, in_list, longer, none_above, one_dropped, put_at,
+    put_between, put_fits, put_live, without_at, without_between, without_fits, without_live
+from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, at
+
+pub streams-impl-Streams-new-invariant_of-result : streams-impl-Streams-new-invariant_of-result-goal
+unfolding Between AllLive
+streams-impl-Streams-new-invariant_of-result known = grind
+
+pub streams-impl-Streams-place-loop-place-preserved : streams-impl-Streams-place-loop-place-preserved-goal
+streams-impl-Streams-place-loop-place-preserved known =
+    grind (one_dropped known.args.self.now.list known.loop-place.place known.element-value.value known.args.id)
+
+pub streams-impl-Streams-place-returns : streams-impl-Streams-place-returns-goal
+unfolding at
+streams-impl-Streams-place-returns known = grind (lists)
+
+pub streams-impl-Streams-get-in_bounds-value : streams-impl-Streams-get-in_bounds-value-goal
+streams-impl-Streams-get-in_bounds-value known = grind (in_list known.args.self.now.list known.in-Some.field-0)
+
+pub streams-impl-Streams-get-returns : streams-impl-Streams-get-returns-goal
+streams-impl-Streams-get-returns known = grind (at_its_place 0 known.args.self.now.last known.args.self.now.list)
+
+pub streams-impl-Streams-replace_at-in_bounds-value : streams-impl-Streams-replace_at-in_bounds-value-goal
+streams-impl-Streams-replace_at-in_bounds-value known = grind (in_list known.args.self.old.list known.args.place)
+
+pub streams-impl-Streams-replace_at-invariant_of-self : streams-impl-Streams-replace_at-invariant_of-self-goal
+streams-impl-Streams-replace_at-invariant_of-self known =
+    grind (put_between 0 known.args.self.old.last known.args.self.old.list known.args.place known.args.one,
+      put_live known.args.self.old.list known.args.place known.args.one)
+
+pub streams-impl-Streams-replace_at-returns : streams-impl-Streams-replace_at-returns-goal
+streams-impl-Streams-replace_at-returns known =
+    grind (put_at 0 known.args.self.old.last known.args.self.old.list known.args.place known.args.one)
+
+pub streams-impl-Streams-replace_at-returns-clause-fit : streams-impl-Streams-replace_at-returns-clause-fit-goal
+streams-impl-Streams-replace_at-returns-clause-fit known =
+    λ start. grind (put_fits start known.args.self.old.list known.args.place known.args.one)
+
+pub streams-impl-Streams-remove_at-invariant_of-self : streams-impl-Streams-remove_at-invariant_of-self-goal
+streams-impl-Streams-remove_at-invariant_of-self known =
+    grind (lists, without_between 0 known.args.self.old.last known.args.self.old.list known.args.place,
+      without_live known.args.self.old.list known.args.place)
+
+pub streams-impl-Streams-remove_at-returns : streams-impl-Streams-remove_at-returns-goal
+streams-impl-Streams-remove_at-returns known =
+    grind (lists, without_at 0 known.args.self.old.last known.args.self.old.list known.args.place)
+
+pub streams-impl-Streams-remove_at-returns-clause-fit : streams-impl-Streams-remove_at-returns-clause-fit-goal
+streams-impl-Streams-remove_at-returns-clause-fit known =
+    λ start. grind (lists, without_fits start known.args.self.old.list known.args.place)
+
+pub streams-impl-Streams-put-remove_at-requires : streams-impl-Streams-put-remove_at-requires-goal
+streams-impl-Streams-put-remove_at-requires known = grind (in_list known.args.self.old.list known.in-Some.field-0)
+
+pub streams-impl-Streams-remove-remove_at-requires : streams-impl-Streams-remove-remove_at-requires-goal
+streams-impl-Streams-remove-remove_at-requires known = grind (in_list known.args.self.old.list known.in-Some.field-0)
+
+pub streams-impl-Streams-pass-invariant_of-self : streams-impl-Streams-pass-invariant_of-self-goal
+streams-impl-Streams-pass-invariant_of-self known =
+    grind (longer 0 known.args.self.old.last known.args.id known.args.self.old.list)
+
+pub streams-impl-Streams-add-invariant_of-self : streams-impl-Streams-add-invariant_of-self-goal
+streams-impl-Streams-add-invariant_of-self known =
+    grind (lists, added_between 0 known.args.self.old.last known.args.self.old.list known.args.one,
+      added_live known.args.self.old.list known.args.one)
+
+pub streams-impl-Streams-add-returns : streams-impl-Streams-add-returns-goal
+streams-impl-Streams-add-returns known =
+    λ id. grind (lists, none_above 0 known.args.self.old.last known.args.self.old.list known.args.one.id,
+      added_at known.args.self.old.list known.args.one id)
+
+pub streams-impl-Streams-add-returns-clause-fit : streams-impl-Streams-add-returns-clause-fit-goal
+streams-impl-Streams-add-returns-clause-fit known =
+    λ start. grind (lists, added_fits start known.args.self.old.list known.args.one)
+
+pub streams-impl-Streams-all_fit-loop-one-preserved : streams-impl-Streams-all_fit-loop-one-preserved-goal
+unfolding AllFit
+streams-impl-Streams-all_fit-loop-one-preserved known = grind (lists)
+
+pub streams-impl-Streams-all_fit-returns : streams-impl-Streams-all_fit-returns-goal
+unfolding AllFit
+streams-impl-Streams-all_fit-returns known = grind (lists)

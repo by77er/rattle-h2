@@ -1,0 +1,118 @@
+-- `after_receiving` and `after_sending` against the RFC's edges, one line for each state and frame.
+from Rattle.h2_core.specs.Phases use
+    Carries, FollowsReceived, FollowsSent, Receives, Sends, after_receiving, after_sending, content, credits,
+    ends_its_part, ends_last, fields, goes_on, goes_on_alone, opens, opens_and_ends, ranks, resets
+from Rattle.h2_core.types use
+    Abort, Closed, Content, Credit, Fields, HalfClosedLocal, HalfClosedRemote, Idle, Open, Rank, phase-Act as Act,
+    phase-Phase as Phase
+from RattleGenerated.Prelude use Ok, Some, ℕ, ◌≡◌
+from std.Bool use false, true
+from std.Path use refl, subst, sym
+
+received : (old new : Phase) (act : Act) (stream : ℕ) → after_receiving old act stream ≡ Ok new → Receives old act new
+received Idle new (Fields false) stream is = subst (Receives Idle (Fields false)) (grind is) opens
+received Idle new (Fields true) stream is = subst (Receives Idle (Fields true)) (grind is) opens_and_ends
+received Idle new (Content false) stream is = absurd (grind is)
+received Idle new (Content true) stream is = absurd (grind is)
+received Idle new Abort stream is = absurd (grind is)
+received Idle new Credit stream is = absurd (grind is)
+received Idle new Rank stream is = subst (Receives Idle Rank) (grind is) ranks
+received Open new (Fields false) stream is = subst (Receives Open (Fields false)) (grind is) (goes_on (fields false))
+received Open new (Fields true) stream is = subst (Receives Open (Fields true)) (grind is) (ends_its_part (fields true))
+received Open new (Content false) stream is = subst (Receives Open (Content false)) (grind is) (goes_on (content false))
+received Open new (Content true) stream is = subst (Receives Open (Content true)) (grind is) (ends_its_part (content true))
+received Open new Abort stream is = subst (Receives Open Abort) (grind is) (resets λ no. absurd cc)
+received Open new Credit stream is = subst (Receives Open Credit) (grind is) (credits λ no. absurd cc)
+received Open new Rank stream is = subst (Receives Open Rank) (grind is) ranks
+received HalfClosedLocal new (Fields false) stream is = subst (Receives HalfClosedLocal (Fields false)) (grind is) (goes_on_alone (fields false))
+received HalfClosedLocal new (Fields true) stream is = subst (Receives HalfClosedLocal (Fields true)) (grind is) (ends_last (fields true))
+received HalfClosedLocal new (Content false) stream is = subst (Receives HalfClosedLocal (Content false)) (grind is) (goes_on_alone (content false))
+received HalfClosedLocal new (Content true) stream is = subst (Receives HalfClosedLocal (Content true)) (grind is) (ends_last (content true))
+received HalfClosedLocal new Abort stream is = subst (Receives HalfClosedLocal Abort) (grind is) (resets λ no. absurd cc)
+received HalfClosedLocal new Credit stream is = subst (Receives HalfClosedLocal Credit) (grind is) (credits λ no. absurd cc)
+received HalfClosedLocal new Rank stream is = subst (Receives HalfClosedLocal Rank) (grind is) ranks
+received HalfClosedRemote new (Fields false) stream is = absurd (grind is)
+received HalfClosedRemote new (Fields true) stream is = absurd (grind is)
+received HalfClosedRemote new (Content false) stream is = absurd (grind is)
+received HalfClosedRemote new (Content true) stream is = absurd (grind is)
+received HalfClosedRemote new Abort stream is = subst (Receives HalfClosedRemote Abort) (grind is) (resets λ no. absurd cc)
+received HalfClosedRemote new Credit stream is = subst (Receives HalfClosedRemote Credit) (grind is) (credits λ no. absurd cc)
+received HalfClosedRemote new Rank stream is = subst (Receives HalfClosedRemote Rank) (grind is) ranks
+received Closed new (Fields false) stream is = absurd (grind is)
+received Closed new (Fields true) stream is = absurd (grind is)
+received Closed new (Content false) stream is = absurd (grind is)
+received Closed new (Content true) stream is = absurd (grind is)
+received Closed new Abort stream is = subst (Receives Closed Abort) (grind is) (resets λ no. absurd cc)
+received Closed new Credit stream is = subst (Receives Closed Credit) (grind is) (credits λ no. absurd cc)
+received Closed new Rank stream is = subst (Receives Closed Rank) (grind is) ranks
+
+sent : (old new : Phase) (act : Act) → after_sending old act ≡ Some new → Sends old act new
+sent Idle new (Fields false) is = absurd (grind is)
+sent Idle new (Fields true) is = absurd (grind is)
+sent Idle new (Content false) is = absurd (grind is)
+sent Idle new (Content true) is = absurd (grind is)
+sent Idle new Abort is = absurd (grind is)
+sent Idle new Credit is = absurd (grind is)
+sent Idle new Rank is = subst (Sends Idle Rank) (grind is) ranks
+sent Open new (Fields false) is = subst (Sends Open (Fields false)) (grind is) (goes_on (fields false))
+sent Open new (Fields true) is = subst (Sends Open (Fields true)) (grind is) (ends_its_part (fields true))
+sent Open new (Content false) is = subst (Sends Open (Content false)) (grind is) (goes_on (content false))
+sent Open new (Content true) is = subst (Sends Open (Content true)) (grind is) (ends_its_part (content true))
+sent Open new Abort is = subst (Sends Open Abort) (grind is) (resets (λ no. absurd cc) (λ no. absurd cc))
+sent Open new Credit is = subst (Sends Open Credit) (grind is) (credits (λ no. absurd cc) (λ no. absurd cc))
+sent Open new Rank is = subst (Sends Open Rank) (grind is) ranks
+sent HalfClosedLocal new (Fields false) is = absurd (grind is)
+sent HalfClosedLocal new (Fields true) is = absurd (grind is)
+sent HalfClosedLocal new (Content false) is = absurd (grind is)
+sent HalfClosedLocal new (Content true) is = absurd (grind is)
+sent HalfClosedLocal new Abort is = subst (Sends HalfClosedLocal Abort) (grind is) (resets (λ no. absurd cc) (λ no. absurd cc))
+sent HalfClosedLocal new Credit is = subst (Sends HalfClosedLocal Credit) (grind is) (credits (λ no. absurd cc) (λ no. absurd cc))
+sent HalfClosedLocal new Rank is = subst (Sends HalfClosedLocal Rank) (grind is) ranks
+sent HalfClosedRemote new (Fields false) is = subst (Sends HalfClosedRemote (Fields false)) (grind is) (goes_on_alone (fields false))
+sent HalfClosedRemote new (Fields true) is = subst (Sends HalfClosedRemote (Fields true)) (grind is) (ends_last (fields true))
+sent HalfClosedRemote new (Content false) is = subst (Sends HalfClosedRemote (Content false)) (grind is) (goes_on_alone (content false))
+sent HalfClosedRemote new (Content true) is = subst (Sends HalfClosedRemote (Content true)) (grind is) (ends_last (content true))
+sent HalfClosedRemote new Abort is = subst (Sends HalfClosedRemote Abort) (grind is) (resets (λ no. absurd cc) (λ no. absurd cc))
+sent HalfClosedRemote new Credit is = subst (Sends HalfClosedRemote Credit) (grind is) (credits (λ no. absurd cc) (λ no. absurd cc))
+sent HalfClosedRemote new Rank is = subst (Sends HalfClosedRemote Rank) (grind is) ranks
+sent Closed new (Fields false) is = absurd (grind is)
+sent Closed new (Fields true) is = absurd (grind is)
+sent Closed new (Content false) is = absurd (grind is)
+sent Closed new (Content true) is = absurd (grind is)
+sent Closed new Abort is = absurd (grind is)
+sent Closed new Credit is = absurd (grind is)
+sent Closed new Rank is = subst (Sends Closed Rank) (grind is) ranks
+
+is_received : (old new : Phase) (act : Act) (stream : ℕ) → Receives old act new → after_receiving old act stream ≡ Ok new
+is_received _ _ _ stream opens = refl
+is_received _ _ _ stream opens_and_ends = refl
+is_received _ _ _ stream (goes_on (fields _)) = refl
+is_received _ _ _ stream (goes_on (content _)) = refl
+is_received _ _ _ stream (ends_its_part (fields _)) = refl
+is_received _ _ _ stream (ends_its_part (content _)) = refl
+is_received _ _ _ stream (goes_on_alone (fields _)) = refl
+is_received _ _ _ stream (goes_on_alone (content _)) = refl
+is_received _ _ _ stream (ends_last (fields _)) = refl
+is_received _ _ _ stream (ends_last (content _)) = refl
+is_received old _ _ stream (resets begun) = grind (begun)
+is_received old _ _ stream (credits begun) = grind (begun)
+is_received old _ _ stream ranks = grind
+
+is_sent : (old new : Phase) (act : Act) → Sends old act new → after_sending old act ≡ Some new
+is_sent _ _ _ (goes_on (fields _)) = refl
+is_sent _ _ _ (goes_on (content _)) = refl
+is_sent _ _ _ (ends_its_part (fields _)) = refl
+is_sent _ _ _ (ends_its_part (content _)) = refl
+is_sent _ _ _ (goes_on_alone (fields _)) = refl
+is_sent _ _ _ (goes_on_alone (content _)) = refl
+is_sent _ _ _ (ends_last (fields _)) = refl
+is_sent _ _ _ (ends_last (content _)) = refl
+is_sent old _ _ (resets begun live) = grind (begun, live)
+is_sent old _ _ (credits begun live) = grind (begun, live)
+is_sent old _ _ ranks = grind
+
+pub follows_received : FollowsReceived
+follows_received old new act stream = (received old new act stream, is_received old new act stream)
+
+pub follows_sent : FollowsSent
+follows_sent old new act = (sent old new act, is_sent old new act)

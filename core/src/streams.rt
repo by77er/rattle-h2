@@ -1,0 +1,159 @@
+//! The streams that are open.
+
+ghost { from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, IsLive, at, kept };
+ghost { from Rattle.h2_core.specs.Flow use room };
+ghost { from Rattle.h2_core.types use Idle, stream-Stream as Stream };
+ghost { from native.Bool use eqb };
+ghost { from native.List use get_elem? };
+ghost { from std.Bool use cond };
+
+use crate::phase::Phase;
+use crate::stream::Stream;
+use std::vec::Vec;
+
+/// The open streams, by their numbers. One that both sides have ended isn't here.
+#[derive(Drop)]
+pub struct Streams {
+    list: Vec<Stream>,
+    /// The highest stream that the client has begun.
+    last: u32,
+    ghost sound: { Between 0 list last × AllLive list },
+}
+
+impl Streams {
+    pub fn new() -> Streams
+        ensures { (result.list ≡ []) × (result.last ≡ 0) }
+    {
+        Streams { list: Vec::new(), last: 0 }
+    }
+
+    pub fn last(&self) -> u32
+        ensures { result ≡ self.now.last }
+    {
+        self.last
+    }
+
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.list }
+    {
+        self.list.len()
+    }
+
+    fn place(&self, id: u32) -> Option<usize>
+        ensures {
+            elim result [
+                | Some place ↦ (one : Stream) × (get_elem? self.now.list place ≡ Some one) × (one.id ≡ id)
+                | None ↦ at self.now.list id ≡ None
+            ]
+        }
+    {
+        let mut place = 0;
+        while place < self.list.len() {
+            if self.list[place].id == id {
+                return Some(place);
+            }
+            place += 1;
+        }
+        None
+    }
+
+    pub fn get(&self, id: u32) -> Option<Stream>
+        ensures { result ≡ at self.now.list id }
+    {
+        match self.place(id) {
+            Some(place) => Some(self.list[place]),
+            None => None,
+        }
+    }
+
+    fn replace_at(&mut self, place: usize, one: Stream)
+        requires { (old : Stream) × (get_elem? self.old.list place ≡ Some old) × (old.id ≡ one.id) × IsLive one }
+        ensures { (id : ℕ) → at self.new.list id ≡ cond (eqb id one.id) (Some one) (at self.old.list id) }
+        ensures last { self.new.last ≡ self.old.last }
+        ensures len { length self.new.list ≡ length self.old.list }
+        ensures fit {
+            (start : ℕ) → AllFit start self.old.list → room start one.window ≤ 2147483647 → AllFit start self.new.list
+        }
+    {
+        self.list[place] = one;
+    }
+
+    fn remove_at(&mut self, place: usize)
+        requires { place < length self.old.list }
+        ensures {
+            (id : ℕ) → (old : Stream) → get_elem? self.old.list place ≡ Some old
+            → at self.new.list id ≡ cond (eqb id old.id) None (at self.old.list id)
+        }
+        ensures last { self.new.last ≡ self.old.last }
+        ensures len { length self.new.list + 1 ≡ length self.old.list }
+        ensures fit { (start : ℕ) → AllFit start self.old.list → AllFit start self.new.list }
+    {
+        self.list.remove(place);
+    }
+
+    /// Puts a stream in place of the one with its number, or removes that one if this one is closed.
+    pub fn put(&mut self, one: Stream)
+        requires { ((one.phase ≡ Idle) → ⊥) × (earlier : Stream) × (at self.old.list one.id ≡ Some earlier) }
+        ensures { (id : ℕ) → at self.new.list id ≡ cond (eqb id one.id) (kept one) (at self.old.list id) }
+        ensures last { self.new.last ≡ self.old.last }
+        ensures len { length self.new.list ≤ length self.old.list }
+        ensures fit {
+            (start : ℕ) → AllFit start self.old.list → room start one.window ≤ 2147483647 → AllFit start self.new.list
+        }
+    {
+        if let Some(place) = self.place(one.id) {
+            if one.phase == Phase::Closed {
+                self.remove_at(place);
+            } else {
+                self.replace_at(place, one);
+            }
+        }
+    }
+
+    /// Removes the stream with this number, if it's there.
+    pub fn remove(&mut self, id: u32)
+        ensures { (other : ℕ) → at self.new.list other ≡ cond (eqb other id) None (at self.old.list other) }
+        ensures last { self.new.last ≡ self.old.last }
+        ensures len { length self.new.list ≤ length self.old.list }
+        ensures fit { (start : ℕ) → AllFit start self.old.list → AllFit start self.new.list }
+    {
+        if let Some(place) = self.place(id) {
+            self.remove_at(place);
+        }
+    }
+
+    /// The client has begun this stream, and no lower one can begin any more.
+    pub fn pass(&mut self, id: u32)
+        requires { self.old.last ≤ id }
+        ensures { (self.new.last ≡ id) × (self.new.list ≡ self.old.list) }
+    {
+        self.last = id;
+    }
+
+    /// Adds the stream that the client has just begun.
+    pub fn add(&mut self, one: Stream)
+        requires { IsLive one × (self.old.last < one.id) }
+        ensures { (id : ℕ) → at self.new.list id ≡ cond (eqb id one.id) (Some one) (at self.old.list id) }
+        ensures last { self.new.last ≡ one.id }
+        ensures len { length self.new.list ≡ length self.old.list + 1 }
+        ensures fit {
+            (start : ℕ) → AllFit start self.old.list → room start one.window ≤ 2147483647 → AllFit start self.new.list
+        }
+    {
+        self.last = one.id;
+        self.list.push(one);
+    }
+
+    /// Whether every window would be small enough if windows started with this size.
+    pub fn all_fit(&self, start: u32) -> bool
+        requires { start ≤ 2147483647 }
+        ensures { result ≡ true → AllFit start self.now.list }
+    {
+        for one in &self.list {
+            if !one.window.fits(start) {
+                return false;
+            }
+        }
+        true
+    }
+}

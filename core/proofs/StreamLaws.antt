@@ -1,0 +1,168 @@
+-- The open streams, as a list and as what is at each number.
+from Prim.Native.Nat use suc, zero
+from Rattle.h2_core.specs.Flow use room
+from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, IsLive, at
+from Rattle.h2_core.types use stream-Stream as Stream
+from RattleGenerated.Prelude use None, Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl
+
+pub in_list : (list : List Stream) (place : ℕ) (one : Stream) → get_elem? list place ≡ Some one → place < length list
+in_list [] place one is = grind only is
+in_list (_ ∷ list) zero one is = grind
+in_list (_ ∷ list) (suc place) one is = grind only (in_list list place one is)
+
+pub one_dropped : (list : List Stream) (place : ℕ) (one : Stream) (id : ℕ) → get_elem? list place ≡ Some one
+    → at (drop place list) id ≡ cond (eqb id one.id) (Some one) (at (drop (place + 1) list) id)
+unfolding at
+one_dropped [] place one id is = grind only is
+one_dropped (_ ∷ list) zero one id is = grind
+one_dropped (_ ∷ list) (suc place) one id is = grind only (one_dropped list place one id is)
+
+pub lower : (less above last : ℕ) (list : List Stream) → less ≤ above → Between above list last → Between less list last
+unfolding Between
+lower less above last [] is between = grind
+lower less above last (_ ∷ list) is between = grind
+
+pub longer : (above last more : ℕ) (list : List Stream) → last ≤ more → Between above list last → Between above list more
+unfolding Between
+longer above last more [] is between = grind
+longer above last more (one ∷ list) is between = grind (longer one.id last more list is between.1)
+
+pub above_all : (above last : ℕ) (list : List Stream) (place : ℕ) (one : Stream) → Between above list last
+    → get_elem? list place ≡ Some one → above < one.id
+unfolding Between
+above_all above last [] place one between is = grind only is
+above_all above last (_ ∷ list) zero one between is = grind
+above_all above last (first ∷ list) (suc place) one between is =
+    grind (above_all first.id last list place one between.1 is)
+
+pub none_below : (above last : ℕ) (list : List Stream) (id : ℕ) → Between above list last → id ≤ above → at list id ≡ None
+unfolding Between at
+none_below above last [] id between is = refl
+none_below above last (one ∷ list) id between is = grind (none_below one.id last list id between.1)
+
+last_above : (above last : ℕ) (list : List Stream) → Between above list last → above ≤ last
+unfolding Between
+last_above above last [] between = between
+last_above above last (one ∷ list) between = grind (last_above one.id last list between.1)
+
+pub none_above : (above last : ℕ) (list : List Stream) (id : ℕ) → Between above list last → last < id → at list id ≡ None
+unfolding Between at
+none_above above last [] id between is = refl
+none_above above last (one ∷ list) id between is =
+    grind (none_above one.id last list id between.1 is, last_above one.id last list between.1)
+
+pub at_its_place : (above last : ℕ) (list : List Stream) (place : ℕ) (one : Stream) → Between above list last
+    → get_elem? list place ≡ Some one → at list one.id ≡ Some one
+unfolding Between at
+at_its_place above last [] place one between is = grind only is
+at_its_place above last (_ ∷ list) zero one between is = grind
+at_its_place above last (first ∷ list) (suc place) one between is =
+    grind (at_its_place first.id last list place one between.1 is, above_all first.id last list place one between.1 is)
+
+-- ---- Putting one in place of another
+
+pub put_at : (above last : ℕ) (list : List Stream) (place : ℕ) (one old : Stream) (id : ℕ) → Between above list last
+    → get_elem? list place ≡ Some old → old.id ≡ one.id
+    → at (set list place one) id ≡ cond (eqb id one.id) (Some one) (at list id)
+unfolding Between at
+put_at above last [] place one old id between is same = grind only is
+put_at above last (_ ∷ list) zero one old id between is same = grind
+put_at above last (first ∷ list) (suc place) one old id between is same =
+    grind (put_at first.id last list place one old id between.1 is same,
+      above_all first.id last list place old between.1 is)
+
+pub put_between : (above last : ℕ) (list : List Stream) (place : ℕ) (one old : Stream) → Between above list last
+    → get_elem? list place ≡ Some old → old.id ≡ one.id → Between above (set list place one) last
+unfolding Between
+put_between above last [] place one old between is same = grind only is
+put_between above last (_ ∷ list) zero one old between is same = grind
+put_between above last (first ∷ list) (suc place) one old between is same =
+    grind (put_between first.id last list place one old between.1 is same)
+
+pub put_live : (list : List Stream) (place : ℕ) (one : Stream) → AllLive list → IsLive one → AllLive (set list place one)
+unfolding AllLive
+put_live [] place one live is = grind
+put_live (_ ∷ list) zero one live is = (is, live.1)
+put_live (_ ∷ list) (suc place) one live is = (live.0, put_live list place one live.1 is)
+
+pub put_fits : (start : ℕ) (list : List Stream) (place : ℕ) (one : Stream) → AllFit start list
+    → room start one.window ≤ 2147483647 → AllFit start (set list place one)
+unfolding AllFit
+put_fits start [] place one fit is = grind
+put_fits start (_ ∷ list) zero one fit is = (is, fit.1)
+put_fits start (_ ∷ list) (suc place) one fit is = (fit.0, put_fits start list place one fit.1 is)
+
+-- ---- Taking one out
+
+abbrev pub without : List Stream → (place : ℕ) → List Stream
+without list place = take place list ++ drop (place + 1) list
+
+pub without_at : (above last : ℕ) (list : List Stream) (place : ℕ) (old : Stream) (id : ℕ) → Between above list last
+    → get_elem? list place ≡ Some old → at (without list place) id ≡ cond (eqb id old.id) None (at list id)
+unfolding Between at
+without_at above last [] place old id between is = grind only is
+without_at above last (first ∷ list) zero old id between is = grind (none_below first.id last list id between.1)
+without_at above last (first ∷ list) (suc place) old id between is =
+    grind (without_at first.id last list place old id between.1 is, above_all first.id last list place old between.1 is)
+
+pub without_between : (above last : ℕ) (list : List Stream) (place : ℕ) → Between above list last
+    → Between above (without list place) last
+unfolding Between
+without_between above last [] place between = grind
+without_between above last (first ∷ list) zero between = grind (lower above first.id last list)
+without_between above last (first ∷ list) (suc place) between = grind (without_between first.id last list place between.1)
+
+pub without_live : (list : List Stream) (place : ℕ) → AllLive list → AllLive (without list place)
+unfolding AllLive
+without_live [] place live = grind
+without_live (_ ∷ list) zero live = live.1
+without_live (_ ∷ list) (suc place) live = grind only (live, without_live list place live.1)
+
+pub without_fits : (start : ℕ) (list : List Stream) (place : ℕ) → AllFit start list → AllFit start (without list place)
+unfolding AllFit
+without_fits start [] place fit = grind
+without_fits start (_ ∷ list) zero fit = fit.1
+without_fits start (_ ∷ list) (suc place) fit = grind only (fit, without_fits start list place fit.1)
+
+-- ---- Adding one
+
+pub added_at : (list : List Stream) (one : Stream) (id : ℕ) → at list one.id ≡ None
+    → at (list ++ [ one ]) id ≡ cond (eqb id one.id) (Some one) (at list id)
+unfolding at
+added_at [] one id new = refl
+added_at (_ ∷ list) one id new = grind (added_at list one id)
+
+pub added_between : (above last : ℕ) (list : List Stream) (one : Stream) → Between above list last → last < one.id
+    → Between above (list ++ [ one ]) one.id
+unfolding Between
+added_between above last [] one between new = grind
+added_between above last (first ∷ list) one between new = grind (added_between first.id last list one between.1 new)
+
+pub added_live : (list : List Stream) (one : Stream) → AllLive list → IsLive one → AllLive (list ++ [ one ])
+unfolding AllLive
+added_live [] one live is = (is, tt)
+added_live (_ ∷ list) one live is = (live.0, added_live list one live.1 is)
+
+pub added_fits : (start : ℕ) (list : List Stream) (one : Stream) → AllFit start list → room start one.window ≤ 2147483647
+    → AllFit start (list ++ [ one ])
+unfolding AllFit
+added_fits start [] one fit is = (is, tt)
+added_fits start (_ ∷ list) one fit is = (fit.0, added_fits start list one fit.1 is)
+
+-- ---- What holds for all of them holds for each
+
+pub live_at : (list : List Stream) (id : ℕ) (one : Stream) → AllLive list → at list id ≡ Some one → IsLive one × (one.id ≡ id)
+unfolding AllLive at
+live_at [] id one live is = absurd (grind only is)
+live_at (first ∷ list) id one live is = grind (live_at list id one live.1)
+
+pub fits_at : (start : ℕ) (list : List Stream) (id : ℕ) (one : Stream) → AllFit start list → at list id ≡ Some one
+    → room start one.window ≤ 2147483647
+unfolding AllFit at
+fits_at start [] id one fit is = absurd (grind only is)
+fits_at start (first ∷ list) id one fit is = grind (fits_at start list id one fit.1)

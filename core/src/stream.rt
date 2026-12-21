@@ -50,7 +50,7 @@ impl Credit {
     }
 }
 
-#[derive(Drop)]
+#[derive(Clone, Copy, Drop)]
 pub struct Stream {
     pub id: u32,
     pub phase: Phase,

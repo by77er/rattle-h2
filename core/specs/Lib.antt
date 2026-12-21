@@ -9,5 +9,6 @@ pub mod HuffmanCode
 pub mod Numbers
 pub mod Phases
 pub mod StaticTable
+pub mod Streams
 pub mod Strings
 pub mod Tables

@@ -1,0 +1,62 @@
+-- The open streams of a connection, seen as what is at each number.
+from Rattle.h2_core.specs.Flow use room
+from Rattle.h2_core.specs.Phases use Receives, Sends
+from Rattle.h2_core.types use Closed, HalfClosedLocal, HalfClosedRemote, Idle, Open, phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ⊤
+from native.Bool use eqb, leb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+unfoldable pub at : List Stream → (id : ℕ) → Option Stream
+at [] _ = None
+at (one ∷ later) id = cond (eqb id one.id) (Some one) (at later id)
+
+-- The numbers go up, from above one number to at most another.
+unfoldable pub Between : (above : ℕ) → List Stream → (last : ℕ) → Type 0
+Between above [] last = above ≤ last
+Between above (one ∷ later) last = (above < one.id) × Between one.id later last
+
+abbrev pub IsLive : Stream → Type 0
+IsLive one = (one.phase ≡ Idle → ⊥) × (one.phase ≡ Closed → ⊥)
+
+unfoldable pub AllLive : List Stream → Type 0
+AllLive [] = ⊤
+AllLive (one ∷ later) = IsLive one × AllLive later
+
+-- No stream's window is above the most that it may be, if windows start with this size.
+unfoldable pub AllFit : (start : ℕ) → List Stream → Type 0
+AllFit start [] = ⊤
+AllFit start (one ∷ later) = (room start one.window ≤ 2147483647) × AllFit start later
+
+abbrev pub kept : Stream → Option Stream
+kept one = elim one.phase [ | Closed ↦ None | Idle ↦ Some one | Open ↦ Some one | HalfClosedLocal ↦ Some one
+  | HalfClosedRemote ↦ Some one ]
+
+-- ---- The state of every stream there could be
+
+-- 5.1.1: a stream that isn't open is idle if it has a higher number than any that the client has begun, and otherwise
+-- it's closed.
+abbrev pub phase_or : Option Stream → (last id : ℕ) → Phase
+phase_or (Some one) last id = one.phase
+phase_or None last id = cond (leb id last) Closed Idle
+
+abbrev pub phase_in : Streams → (id : ℕ) → Phase
+phase_in streams id = phase_or (at streams.list id) streams.last id
+
+-- One step along the RFC's diagram. A stream that the client skipped goes from idle to closed at once.
+pub data Edge : Phase → Phase → Type 0 where
+  received : {old new : Phase} (act : Act) → Receives old act new → Edge old new
+  sent : {old new : Phase} (act : Act) → Sends old act new → Edge old new
+  skipped : Edge Idle Closed
+
+pub data Path : Phase → Phase → Type 0 where
+  stay : {phase : Phase} → Path phase phase
+  then_go : {old middle new : Phase} → Path old middle → Edge middle new → Path old new
+
+-- Every stream that there could be has only gone along the RFC's diagram, and the client's highest never goes down.
+abbrev pub Evolves : (old new : Streams) → Type 0
+Evolves old new = (old.last ≤ new.last) × ((id : ℕ) → Path (phase_in old id) (phase_in new id))
+
+-- Nothing about any other stream has changed.
+abbrev pub OnlyAt : (id : ℕ) → (old new : Streams) → Type 0
+OnlyAt id old new = (other : ℕ) → (other ≡ id → ⊥) → at new.list other ≡ at old.list other

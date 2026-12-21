@@ -1,14 +1,15 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.h2_core.crate.given use hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
+from Rattle.h2_core.crate.given use hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, streams-impl-Streams-all_fit-given, streams-impl-Streams-place-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
 from Rattle.h2_core.specs.Bits use bits, low_bits
 from Rattle.h2_core.specs.Numbers use later_of, number_of
 from Rattle.h2_core.specs.Huffman use bytes_fed, coded, ones, start
 from Rattle.h2_core.specs.Blocks use AreShort, block, block_of, lines_of
+from Rattle.h2_core.specs.Streams use AllFit, at
 from Rattle.h2_core.specs.Tables use all_sizes, evicted
 from RattleGenerated.Prelude use Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bool use eqb
-from native.List use length
+from native.List use drop, length
 from std.Bool use cond
 from std.List use [], ◌++◌
 
@@ -74,4 +75,17 @@ hpack-block-put = record {
   loop-field = λ now.
       (now.out.old ++ lines_of now.field-iterator ≡ now.args.out.old ++ block_of now.args.fields.now)
       × AreShort now.field-iterator;
+}
+
+abbrev pub streams-impl-Streams-place {𝓁} : streams-impl-Streams-place-given {𝓁, _}
+streams-impl-Streams-place = record {
+  loop-place = λ now.
+      (now.place ≤ length now.args.self.now.list)
+      × (at (drop now.place now.args.self.now.list) now.args.id ≡ at now.args.self.now.list now.args.id);
+  loop-place-measure = λ now. length now.self.list - now.place;
+}
+
+abbrev pub streams-impl-Streams-all_fit {𝓁} : streams-impl-Streams-all_fit-given {𝓁, _}
+streams-impl-Streams-all_fit = record {
+  loop-one = λ now. AllFit now.args.start now.one-iterator → AllFit now.args.start now.args.self.now.list;
 }

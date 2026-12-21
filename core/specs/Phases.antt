@@ -37,12 +37,12 @@ after_sending HalfClosedLocal _ = None
 -- ---- What the RFC says, written from Figure 2 and its text, and not from the functions above
 
 -- A frame that carries END_STREAM, and one that doesn't but may be sent on a stream that its sender hasn't ended.
-data Carries : Act → (ends : Bool) → Type 0 where
+pub data Carries : Act → (ends : Bool) → Type 0 where
   fields : (ends : Bool) → Carries (Fields ends) ends
   content : (ends : Bool) → Carries (Content ends) ends
 
 -- What a frame from the client does.
-data Receives : Phase → Act → Phase → Type 0 where
+pub data Receives : Phase → Act → Phase → Type 0 where
   opens : Receives Idle (Fields false) Open
   opens_and_ends : Receives Idle (Fields true) HalfClosedRemote
   goes_on : {act : Act} → Carries act false → Receives Open act Open
@@ -54,7 +54,7 @@ data Receives : Phase → Act → Phase → Type 0 where
   ranks : {phase : Phase} → Receives phase Rank phase
 
 -- What a frame from this server does.
-data Sends : Phase → Act → Phase → Type 0 where
+pub data Sends : Phase → Act → Phase → Type 0 where
   goes_on : {act : Act} → Carries act false → Sends Open act Open
   ends_its_part : {act : Act} → Carries act true → Sends Open act HalfClosedLocal
   goes_on_alone : {act : Act} → Carries act false → Sends HalfClosedRemote act HalfClosedRemote
@@ -62,3 +62,13 @@ data Sends : Phase → Act → Phase → Type 0 where
   resets : {phase : Phase} → (phase ≡ Idle → ⊥) → (phase ≡ Closed → ⊥) → Sends phase Abort Closed
   credits : {phase : Phase} → (phase ≡ Idle → ⊥) → (phase ≡ Closed → ⊥) → Sends phase Credit phase
   ranks : {phase : Phase} → Sends phase Rank phase
+
+-- The functions take exactly the RFC's edges, so everything else is an error.
+abbrev pub FollowsReceived : Type 0
+FollowsReceived = (old new : Phase) (act : Act) (stream : ℕ) →
+    (after_receiving old act stream ≡ Ok new → Receives old act new)
+    × (Receives old act new → after_receiving old act stream ≡ Ok new)
+
+abbrev pub FollowsSent : Type 0
+FollowsSent = (old new : Phase) (act : Act) →
+    (after_sending old act ≡ Some new → Sends old act new) × (Sends old act new → after_sending old act ≡ Some new)
