@@ -8,7 +8,7 @@ ghost { from Rattle.h2_core.specs.Blocks use AreShort, block_of };
 ghost { from Rattle.h2_core.specs.Connections use Ending, Opened, Quiet, SameWindow, Says, SentData, Sent, Split, Took, TookOr, energy, ends_flag, held, setting };
 ghost { from Rattle.h2_core.specs.Flow use room };
 ghost { from Rattle.h2_core.specs.Frames use head_bytes, word_bytes };
-ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, phase_in, waits_in };
+ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, missing_in, phase_in, waits_in };
 ghost { from Rattle.h2_core.types use Abort, Fields, Idle, Over, connection-Event as Event, stream-Stream as Stream, Nothing };
 ghost { from native.Bool use eqb };
 ghost { from std.Bool use cond };
@@ -739,6 +739,7 @@ impl Connection {
         }
         ensures waits {
             (id : ℕ) → (waits_in self.new.streams id ≡ waits_in self.old.streams id)
+            × (missing_in self.new.streams id ≡ missing_in self.old.streams id)
             × (at self.old.streams.list id ≡ None → at self.new.streams.list id ≡ None)
         }
         ensures others { OnlyAt stream self.old.streams self.new.streams }

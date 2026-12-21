@@ -74,6 +74,10 @@ MUTATIONS = [
     ("a response may say 101", MESSAGE, " || a == b'1' && b == b'0' && c == b'1'", ""),
     ("malformed trailers pass", CONNECTION, "message::check_trailers(&fields)", "true"),
     ("a malformed response passes", CONNECTION, "let Some(status) = message::check_response(&fields) else {\n            return Err(Fault::OfStream(stream, PROTOCOL_ERROR));\n        };", "let status = message::check_response(&fields).unwrap_or(message::Status { is_interim: false, is_empty: false, length: None });"),
+    ("a body may end before its length", STREAM, "!ends || missing == count as u64", "true"),
+    ("the bytes of a body aren't counted", STREAM, "self.missing = Some(missing - count as u64);", "self.missing = Some(missing);"),
+    ("the length of an answer to HEAD counts", STREAM, "if self.part == Part::HeadOnly || status.is_empty", "if status.is_empty"),
+    ("a request's length is lost", CONNECTION, "credit: Credit::new(START), missing, part: Part::Body", "credit: Credit::new(START), missing: None, part: Part::Body"),
     # A client's side
     ("a client opens more streams than the server takes", CONNECTION, "self.streams.len() < self.limit as usize\n            && ", ""),
     ("a client opens more streams than its memory allows", CONNECTION, "\n            && self.streams.len() < MOST_STREAMS", ""),

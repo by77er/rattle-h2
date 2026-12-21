@@ -3,17 +3,17 @@ from Rattle.h2_core.crate.proofs.ConnectionLaws use gone_on
 from Rattle.h2_core.crate.proofs.PhaseLaws use follows_received
 from Rattle.h2_core.specs.Connections use Opened, Says, energy
 from Rattle.h2_core.specs.Histories use
-    AnswerComesFirst, AnsweredOnce, NoneAfterLeaving, NumbersRise, Rising, openings, answers, bodies, opened,
+    AnswerComesFirst, AnsweredOnce, NoneAfterLeaving, NumbersRise, Rising, WholeBody, body_bytes, endings, openings, answers, bodies, opened,
     Begins, Does, Done, Edge, EndsEarlyBounded, FollowsTheDiagram, Life, NeverSendsTooMuch, Path, Sound, all,
     bytes_granted, bytes_sent, early_ends, forgave, forgiven, go, other, received, requests, sent, sent_data, sent_fields,
     sent_reset, skipped, stay, took
 from Rattle.h2_core.specs.Phases use Receives
-from Rattle.h2_core.specs.Streams use AllLive, Between, IsLive, OnlyAt, at, phase_in, phase_or, waits_in
+from Rattle.h2_core.specs.Streams use AllLive, Between, IsLive, OnlyAt, at, missing_in, phase_in, phase_or, waits_in
 from Rattle.h2_core.types use
     Abort, Bytes, Closed, Fields, Content, Gone, Idle, Interim, Leaving, Nothing, Response, Over, Request, Room, Start, Trailers, Wait,
     connection-Connection as Connection, connection-Event as Event, flow-Window as Window, phase-Phase as Phase,
     stream-Stream as Stream, streams-Streams as Streams
-from RattleGenerated.Prelude use ◌<◌, None, Option, Some, inl, inr, ℕ, ◌*◌, ◌+◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use ◌<◌, None, Option, Some, inl, inr, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
@@ -446,3 +446,91 @@ none_after_leaving old new [] leaving life = refl
 none_after_leaving old new (done ∷ later) leaving (next, does, sound, life) =
     let one = one_leaves done old next does leaving in
     grind (one.1, none_after_leaving next new later one.0 life)
+
+-- ---- Lengths
+
+-- So many bytes are still missing here, or the stream is gone.
+abbrev Owes : (id left : ℕ) → Connection → Type 0
+Owes id left it =
+    (id ≤ it.streams.last) × (waits_in it.streams id ≡ false)
+    × ((missing_in it.streams id ≡ Some left) ⊎ (at it.streams.list id ≡ None))
+
+abbrev Paid : (id left : ℕ) → Done → Connection → Type 0
+Paid id left done new =
+    (body_bytes id done ≤ left) × (1 ≤ endings id done → body_bytes id done ≡ left) × Owes id (left - body_bytes id done) new
+
+one_pays : (done : Done) (old new : Connection) (id left : ℕ) → Does done old new → Owes id left old → Paid id left done new
+unfolding at
+one_pays (took Wait) old new id left does owes = grind (does, owes)
+one_pays (took Nothing) old new id left does owes = grind (does, owes)
+one_pays (took (Request its a2 a3)) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (took (Request its a2 a3)) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (took (Response its a2 a3)) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (took (Response its a2 a3)) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (took (Interim its a2)) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (took (Interim its a2)) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (took (Bytes its a2 a3)) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (took (Bytes its a2 a3)) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (took (Trailers its a2)) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (took (Trailers its a2)) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (took (Gone its a2)) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (took (Gone its a2)) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (took (Room its a2)) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (took (Room its a2)) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (took (Start _ _)) old new id left does owes = grind (does, owes)
+one_pays (took (Leaving _ _)) old new id left does owes = grind (does, owes)
+one_pays (took (Over _)) old new id left does owes = grind (does, owes)
+one_pays (opened its a2) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (opened its a2) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (sent_data its a2 a3 a4) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (sent_data its a2 a3 a4) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (sent_fields its a2) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (sent_fields its a2) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (sent_reset its) old new id left does owes = by_place (decide id its)
+  where
+    by_place : (id ≡ its) ⊎ (id ≡ its → ⊥) → Paid id left (sent_reset its) new
+    by_place (inl same) = grind (does, owes, same)
+    by_place (inr differ) = grind (does, owes, differ)
+one_pays (forgave _) old new id left does owes = grind (does, owes)
+one_pays (other) old new id left does owes = grind (does, owes)
+
+all_pay : (old new : Connection) (id left : ℕ) (life : List Done) → Life life old new → Owes id left old
+    → (all (body_bytes id) life ≤ left) × (1 ≤ all (endings id) life → all (body_bytes id) life ≡ left)
+unfolding Life all
+all_pay old new id left [] life owes = grind
+all_pay old new id left (done ∷ later) (next, does, sound, life) owes =
+    let one = one_pays done old next id left does owes in
+    grind (one.0, one.1, all_pay next new id (left - body_bytes id done) later life one.2)
+
+pub whole_body : WholeBody
+whole_body next new id size life answered due begun lives = all_pay next new id size life lives (begun, answered, inl due)

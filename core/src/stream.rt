@@ -1,7 +1,7 @@
 //! One stream: its state, its windows, and how much of the body is still to come.
 
 ghost { from Rattle.h2_core.specs.Connections use held };
-ghost { from Rattle.h2_core.specs.Streams use TookFrame };
+ghost { from Rattle.h2_core.specs.Streams use Counted, length_due, TookFrame };
 ghost { from Rattle.h2_core.types use Body, Content, Fields };
 
 use crate::fault::{FLOW_CONTROL_ERROR, Fault, PROTOCOL_ERROR};
@@ -96,6 +96,7 @@ impl Stream {
             (self.new.id ≡ self.old.id) × (self.new.phase ≡ self.old.phase) × (self.new.window ≡ self.old.window)
             × (self.new.part ≡ self.old.part)
         }
+        ensures counts { result ≡ true → Counted count ends self.old.missing self.new.missing }
     {
         match self.missing {
             None => true,
@@ -113,6 +114,7 @@ impl Stream {
     pub fn take_data(&mut self, whole: u32, count: usize, ends: bool) -> Result<(), Fault>
         ensures { TookFrame (Content ends) result self.old self.new }
         ensures part { result ≡ Ok tt → (self.old.part ≡ Body) × (self.new.part ≡ Body) }
+        ensures counts { result ≡ Ok tt → Counted count ends self.old.missing self.new.missing }
     {
         self.phase = phase::receive(self.phase, Act::Content(ends), self.id)?;
         if self.part != Part::Body {
@@ -130,7 +132,7 @@ impl Stream {
     /// A response that comes before the real one. It can't be the last (8.1).
     pub fn take_interim(&mut self, ends: bool) -> Result<(), Fault>
         ensures { TookFrame (Fields false) result self.old self.new }
-        ensures part { self.new.part ≡ self.old.part }
+        ensures part { (self.new.part ≡ self.old.part) × (self.new.missing ≡ self.old.missing) }
     {
         self.phase = phase::receive(self.phase, Act::Fields(false), self.id)?;
         if ends { Err(Fault::OfStream(self.id, PROTOCOL_ERROR)) } else { Ok(()) }
@@ -140,6 +142,7 @@ impl Stream {
     pub fn take_response(&mut self, status: Status, ends: bool) -> Result<(), Fault>
         ensures { TookFrame (Fields ends) result self.old self.new }
         ensures part { result ≡ Ok tt → self.new.part ≡ Body }
+        ensures counts { result ≡ Ok tt → Counted 0 ends (length_due self.old.part status) self.new.missing }
     {
         self.phase = phase::receive(self.phase, Act::Fields(ends), self.id)?;
         self.missing = if self.part == Part::HeadOnly || status.is_empty { Some(0) } else { status.length };
@@ -151,6 +154,7 @@ impl Stream {
     pub fn take_trailers(&mut self, ends: bool) -> Result<(), Fault>
         ensures { TookFrame (Fields ends) result self.old self.new × (result ≡ Ok tt → ends ≡ true) }
         ensures part { result ≡ Ok tt → (self.old.part ≡ Body) × (self.new.part ≡ Body) }
+        ensures counts { result ≡ Ok tt → Counted 0 true self.old.missing self.new.missing }
     {
         self.phase = phase::receive(self.phase, Act::Fields(ends), self.id)?;
         // Only the last fields can come after the first.

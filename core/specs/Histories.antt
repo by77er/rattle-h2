@@ -1,12 +1,13 @@
 -- The whole life of a connection, as everything that was done with it.
 from Rattle.h2_core.specs.Connections use Opened, Sent, SentData, SameSide, SameWindow, Took, energy
 from Rattle.h2_core.specs.Phases use Receives, Sends
-from Rattle.h2_core.specs.Streams use AllLive, Between, at, phase_in, waits_in
+from Rattle.h2_core.specs.Streams use AllLive, Between, at, missing_in, phase_in, waits_in
 from Rattle.h2_core.types use
     Abort, Bytes, Closed, Fields, Gone, Idle, Request, Response, Room, Trailers, connection-Connection as Connection, connection-Event as Event,
     phase-Act as Act, phase-Phase as Phase
-from RattleGenerated.Prelude use None, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use None, Some, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bool use eqb
+from native.List use length
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 
@@ -36,7 +37,8 @@ Does (forgave count) old new =
     (new.streams ≡ old.streams) × SameSide old new × (new.window ≡ old.window) × (energy new ≤ energy old + count)
 Does other old new =
     ((id : ℕ) → phase_in new.streams id ≡ phase_in old.streams id) × (new.streams.last ≡ old.streams.last)
-    × ((id : ℕ) → waits_in new.streams id ≡ waits_in old.streams id) × SameSide old new
+    × ((id : ℕ) → waits_in new.streams id ≡ waits_in old.streams id)
+    × ((id : ℕ) → missing_in new.streams id ≡ missing_in old.streams id) × SameSide old new
     × ((id : ℕ) → at old.streams.list id ≡ None → at new.streams.list id ≡ None) × (new.window ≡ old.window) × (energy new ≤ energy old)
 
 -- What holds of every connection between two calls.
@@ -91,6 +93,16 @@ abbrev pub bodies : (id : ℕ) → Done → ℕ
 bodies id (took (Bytes its _ _)) = cond (eqb id its) 1 0
 bodies id (took (Trailers its _)) = cond (eqb id its) 1 0
 bodies _ _ = 0
+
+-- The bytes of a body that came on this stream, and whether it has ended.
+abbrev pub body_bytes : (id : ℕ) → Done → ℕ
+body_bytes id (took (Bytes its bytes _)) = cond (eqb id its) (length bytes) 0
+body_bytes _ _ = 0
+
+abbrev pub endings : (id : ℕ) → Done → ℕ
+endings id (took (Bytes its _ ends)) = cond (eqb id its) (cond ends 1 0) 0
+endings id (took (Trailers its _)) = cond (eqb id its) 1 0
+endings _ _ = 0
 
 -- The numbers of the streams that were opened are odd, and go up from above this one.
 unfoldable pub Rising : (above : ℕ) → List Done → Type 0
@@ -150,3 +162,10 @@ AnsweredOnce = (next new : Connection) (id : ℕ) (life : List Done)
 abbrev pub AnswerComesFirst : Type 0
 AnswerComesFirst = (old next new : Connection) (id : ℕ) (ends : Bool) (life : List Done)
     → Opened id ends old next → Life life next new → all (answers id) life ≡ 0 → all (bodies id) life ≡ 0
+
+-- Once a message has said how long its body is (see `CountsDown` in `Says`), no more bytes than that are given, and if
+-- its end is given, then exactly as many.
+abbrev pub WholeBody : Type 0
+WholeBody = (next new : Connection) (id size : ℕ) (life : List Done)
+    → waits_in next.streams id ≡ false → missing_in next.streams id ≡ Some size → id ≤ next.streams.last → Life life next new
+    → (all (body_bytes id) life ≤ size) × (1 ≤ all (endings id) life → all (body_bytes id) life ≡ size)

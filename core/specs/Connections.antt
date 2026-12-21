@@ -3,7 +3,7 @@ from Rattle.h2_core.specs.Flow use Moves, granted, room, spent
 from Rattle.h2_core.specs.Frames use head_bytes, word
 from Rattle.h2_core.specs.Messages use all_plain, request_of, response_of
 from Rattle.h2_core.specs.Phases use Receives, Sends
-from Rattle.h2_core.specs.Streams use OnlyAt, at, phase_in, waits_in
+from Rattle.h2_core.specs.Streams use OnlyAt, at, length_due_at, missing_in, phase_in, waits_in
 from Rattle.h2_core.types use
     Abort, Content, Fields, Interim, Leaving, Response, connection-Connection as Connection, connection-Event as Event,
     Idle, Nothing, Over, Request,
@@ -47,34 +47,47 @@ IsOpen id it = (one : Stream) × (at it.streams.list id ≡ Some one)
 abbrev pub Waited : (id : ℕ) → (before after : Bool) → (old new : Connection) → Type 0
 Waited id before after old new = (waits_in old.streams id ≡ before) × (waits_in new.streams id ≡ after)
 
--- It still waits if it did, or it is gone.
+-- It still waits if it did, and for as many bytes, or it is gone.
 abbrev pub KeepsWait : (id : ℕ) → (old new : Connection) → Type 0
-KeepsWait id old new = (waits_in new.streams id ≡ waits_in old.streams id) ⊎ (at new.streams.list id ≡ None)
+KeepsWait id old new =
+    ((waits_in new.streams id ≡ waits_in old.streams id) × (missing_in new.streams id ≡ missing_in old.streams id))
+    ⊎ (at new.streams.list id ≡ None)
+
+-- So many bytes of a body have come on this stream, and if they `end` it, it is gone or none are missing.
+abbrev pub CountsDown : (id count : ℕ) → (ends : Bool) → (due : Option ℕ) → (new : Connection) → Type 0
+CountsDown id count ends None new = missing_in new.streams id ≡ None
+CountsDown id count ends (Some left) new =
+    (count ≤ left) × (ends ≡ true → left ≡ count)
+    × ((missing_in new.streams id ≡ Some (left - count)) ⊎ (at new.streams.list id ≡ None))
 
 abbrev pub Granted : (by : ℕ) → (old new : Option Stream) → Type 0
 Granted by None new = new ≡ None
 Granted by (Some old) new =
-    (one : Stream) × (new ≡ Some one) × (one.phase ≡ old.phase) × (one.id ≡ old.id) × (one.part ≡ old.part) × Moves (granted by) old.window one.window
+    (one : Stream) × (new ≡ Some one) × (one.phase ≡ old.phase) × (one.id ≡ old.id) × (one.part ≡ old.part) × (one.missing ≡ old.missing) × Moves (granted by) old.window one.window
 
 -- What has happened to the streams and windows if the connection gives this event.
 abbrev pub Says : Event → (old new : Connection) → Type 0
 Says Wait old new = Quiet old.streams new.streams × SameWindow old new
 Says Nothing old new = Quiet old.streams new.streams × SameWindow old new
 Says (Request id fields ends) old new = (old.is_client ≡ false) × Received id (Fields ends) old new × (waits_in new.streams id ≡ false)
-    × ((shape : Shape) × (request_of fields ≡ Some shape))
+    × ((shape : Shape) × (request_of fields ≡ Some shape) × CountsDown id 0 ends shape.length new) × (old.streams.last < id)
 Says (Response id fields ends) old new =
     (old.is_client ≡ true) × Received id (Fields ends) old new × IsOpen id old × Waited id true false old new
-    × ((status : Status) × (response_of fields ≡ Some status) × (status.is_interim ≡ false))
+    × ((status : Status) × (response_of fields ≡ Some status) × (status.is_interim ≡ false)
+      × CountsDown id 0 ends (length_due_at (at old.streams.list id) status) new)
 Says (Interim id fields) old new =
     (old.is_client ≡ true) × Received id (Fields false) old new × IsOpen id old × Waited id true true old new
     × ((status : Status) × (response_of fields ≡ Some status) × (status.is_interim ≡ true))
+    × KeepsWait id old new
 Says (Leaving last code) old new =
     (old.is_client ≡ true) × (new.leaving ≡ true) × (new.streams.last ≡ old.streams.last) × SameWindow old new
     × ((id : ℕ) → at new.streams.list id ≡ cond (leb id last) (at old.streams.list id) None)
 Says (Bytes id bytes ends) old new =
     Received id (Content ends) old new × IsOpen id old × Waited id false false old new
+    × CountsDown id (length bytes) ends (missing_in old.streams id) new
 Says (Trailers id fields) old new =
     Received id (Fields true) old new × IsOpen id old × Waited id false false old new × (all_plain fields ≡ true)
+    × CountsDown id 0 true (missing_in old.streams id) new
 Says (Gone id code) old new = IsOpen id old × Received id Abort old new × (at new.streams.list id ≡ None)
 Says (Room id by) old new =
     (new.start ≡ old.start) × SameSide old new × (new.streams.last ≡ old.streams.last) × OnlyAt id old.streams new.streams

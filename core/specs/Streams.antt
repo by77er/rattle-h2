@@ -1,8 +1,8 @@
 -- The open streams of a connection, seen as what is at each number.
 from Rattle.h2_core.specs.Flow use room
 from Rattle.h2_core.specs.Phases use Receives, Sends, after_receiving
-from Rattle.h2_core.types use Body, Head, HeadOnly, stream-Part as Part, Closed, HalfClosedLocal, HalfClosedRemote, Idle, Open, fault-Fault as Fault, phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
-from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ⊤
+from Rattle.h2_core.types use Body, Head, HeadOnly, stream-Part as Part, message-Status as Status, Closed, HalfClosedLocal, HalfClosedRemote, Idle, Open, fault-Fault as Fault, phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ⊤
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
@@ -55,6 +55,31 @@ waits None = false
 
 abbrev pub waits_in : Streams → (id : ℕ) → Bool
 waits_in streams id = waits (at streams.list id)
+
+-- ---- Lengths that a message has given
+
+-- What is still to come of the body, if the message has said how long it is.
+abbrev pub missing_of : Option Stream → Option ℕ
+missing_of (Some one) = one.missing
+missing_of None = None
+
+abbrev pub missing_in : Streams → (id : ℕ) → Option ℕ
+missing_in streams id = missing_of (at streams.list id)
+
+-- So many bytes more have come. No more than were missing, and all of them if it `ends`.
+abbrev pub Counted : (count : ℕ) → (ends : Bool) → (before after : Option ℕ) → Type 0
+Counted count ends None after = after ≡ None
+Counted count ends (Some left) after = (count ≤ left) × (after ≡ Some (left - count)) × (ends ≡ true → left ≡ count)
+
+-- The length of a response's body. The answer to a HEAD request has none, and nor has a 204 or 304 (RFC 9110, 6.4.1).
+abbrev pub length_due : Part → Status → Option ℕ
+length_due HeadOnly status = Some 0
+length_due Head status = cond status.is_empty (Some 0) status.length
+length_due Body status = cond status.is_empty (Some 0) status.length
+
+abbrev pub length_due_at : Option Stream → Status → Option ℕ
+length_due_at (Some one) status = length_due one.part status
+length_due_at None status = None
 
 -- One step along the RFC's diagram. A stream that the client skipped goes from idle to closed at once.
 pub data Edge : Phase → Phase → Type 0 where
