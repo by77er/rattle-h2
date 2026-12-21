@@ -2,6 +2,8 @@ pub mod BitLaws
 pub mod BlockLaws
 pub mod Blocks
 pub mod Codes
+pub mod ConnectionLaws
+pub mod Connections
 pub mod Examples
 pub mod Flows
 pub mod HeaderTables

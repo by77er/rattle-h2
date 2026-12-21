@@ -111,6 +111,18 @@ pub fn read(table: &mut Table, bytes: &[u8], budget: u32) -> Result<Vec<Field>, 
     Ok(fields)
 }
 
+/// Whether every name and value has less than 2^28 bytes.
+pub fn are_short(fields: &[Field]) -> bool
+    ensures { result ≡ true → AreShort fields.now }
+{
+    for field in fields {
+        if field.name.len() >= 0x1000_0000 || field.value.len() >= 0x1000_0000 {
+            return false;
+        }
+    }
+    true
+}
+
 /// Adds a block with these fields. It empties the peer's dynamic table and never puts anything there, so this side has
 /// no table to keep, and nothing that a field says can show in the size of another block.
 pub fn put(out: &mut Vec<u8>, fields: &[Field])

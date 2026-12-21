@@ -1,5 +1,9 @@
 //! One stream: its state, its windows, and how much of the body is still to come.
 
+ghost { from Rattle.h2_core.specs.Connections use held };
+ghost { from Rattle.h2_core.specs.Streams use TookFrame };
+ghost { from Rattle.h2_core.types use Content, Fields };
+
 use crate::fault::{FLOW_CONTROL_ERROR, Fault, PROTOCOL_ERROR};
 use crate::flow::Window;
 use crate::phase::{self, Act, Phase};
@@ -27,7 +31,15 @@ impl Credit {
     }
 
     /// Bytes from the peer. It is false if the peer may not send as many.
-    pub fn take(&mut self, count: u32) -> bool {
+    pub fn take(&mut self, count: u32) -> bool
+        ensures {
+            elim result [
+                | true ↦ (self.new.left + count ≡ self.old.left) × (self.new.owed ≡ self.old.owed)
+                | false ↦ (self.new.left ≡ self.old.left) × (self.new.owed ≡ self.old.owed) × (self.old.left < count)
+            ]
+        }
+        ensures most { self.new.most ≡ self.old.most }
+    {
         if count > self.left {
             return false;
         }
@@ -36,7 +48,11 @@ impl Credit {
     }
 
     /// Bytes that the program has consumed. It gives what a WINDOW_UPDATE frame should say now, or 0.
-    pub fn consume(&mut self, count: usize) -> u32 {
+    pub fn consume(&mut self, count: usize) -> u32
+        ensures { held self.new ≡ held self.old - count }
+        ensures most { self.new.most ≡ self.old.most }
+        ensures by { result ≤ self.new.left }
+    {
         let waiting = self.most - self.left - self.owed;
         let count = if count < waiting as usize { count as u32 } else { waiting };
         self.owed += count;
@@ -62,7 +78,11 @@ pub struct Stream {
 
 impl Stream {
     /// Takes the frame's bytes off the length that the request has given, and checks the end (8.1.1).
-    fn count(&mut self, count: usize, ends: bool) -> bool {
+    fn count(&mut self, count: usize, ends: bool) -> bool
+        ensures {
+            (self.new.id ≡ self.old.id) × (self.new.phase ≡ self.old.phase) × (self.new.window ≡ self.old.window)
+        }
+    {
         match self.missing {
             None => true,
             Some(missing) => {
@@ -76,7 +96,9 @@ impl Stream {
     }
 
     /// A DATA frame from the client. `whole` is its length with the padding.
-    pub fn take_data(&mut self, whole: u32, count: usize, ends: bool) -> Result<(), Fault> {
+    pub fn take_data(&mut self, whole: u32, count: usize, ends: bool) -> Result<(), Fault>
+        ensures { TookFrame (Content ends) result self.old self.new }
+    {
         self.phase = phase::receive(self.phase, Act::Content(ends), self.id)?;
         if !self.credit.take(whole) {
             return Err(Fault::OfStream(self.id, FLOW_CONTROL_ERROR));
@@ -88,7 +110,9 @@ impl Stream {
     }
 
     /// Trailers from the client.
-    pub fn take_trailers(&mut self, ends: bool) -> Result<(), Fault> {
+    pub fn take_trailers(&mut self, ends: bool) -> Result<(), Fault>
+        ensures { TookFrame (Fields ends) result self.old self.new × (result ≡ Ok tt → ends ≡ true) }
+    {
         self.phase = phase::receive(self.phase, Act::Fields(ends), self.id)?;
         // Only the last fields can come after the first.
         if !ends || !self.count(0, true) {

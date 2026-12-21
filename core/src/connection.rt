@@ -3,6 +3,15 @@
 //! [`Connection::step`] takes one frame from the bytes that have come, and says what happened. What there is to send is
 //! in [`Connection::take_output`].
 
+ghost { from Rattle.h2_core.specs.Blocks use AreShort, block_of };
+ghost { from Rattle.h2_core.specs.Connections use Ending, Quiet, SameWindow, Says, SentData, Sent, Split, Took, TookOr, energy, ends_flag, held };
+ghost { from Rattle.h2_core.specs.Flow use room };
+ghost { from Rattle.h2_core.specs.Frames use head_bytes, word_bytes };
+ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, phase_in };
+ghost { from Rattle.h2_core.types use Abort, Fields, Idle, stream-Stream as Stream, Nothing };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
 use crate::fault::{
     COMPRESSION_ERROR, ENHANCE_YOUR_CALM, FLOW_CONTROL_ERROR, FRAME_SIZE_ERROR, Fault, NO_ERROR, PROTOCOL_ERROR,
     REFUSED_STREAM, STREAM_CLOSED,
@@ -14,6 +23,7 @@ use crate::hpack::table::{Field, Table};
 use crate::message;
 use crate::phase::{self, Act, Phase};
 use crate::stream::{Credit, START, Stream};
+use crate::streams::Streams;
 use std::vec::Vec;
 
 /// What a client sends first (3.4).
@@ -50,13 +60,16 @@ pub enum Event {
     Nothing,
     /// A new request. If it `ends`, it has no body.
     Request { stream: u32, fields: Vec<Field>, ends: bool },
-    Data { stream: u32, data: Vec<u8>, ends: bool },
+    /// A part of a request's body. If it `ends`, that was the last.
+    Bytes { stream: u32, bytes: Vec<u8>, ends: bool },
     /// The fields after the body, which end the request.
     Trailers { stream: u32, fields: Vec<Field> },
     /// The stream is gone, by the client's wish or after an error, with this code.
-    Reset { stream: u32, code: u32 },
-    /// More may be sent on some stream.
-    Room,
+    Gone { stream: u32, code: u32 },
+    /// This much more may be sent on one stream, or on the connection if the stream is 0.
+    Room { stream: u32, by: u32 },
+    /// Every stream's window now starts with this size.
+    Start { size: u32 },
     /// The connection is over, with this code. The last output should still be sent.
     Over { code: u32 },
 }
@@ -68,13 +81,12 @@ struct Pending {
     ends: bool,
     block: Vec<u8>,
     parts: u32,
+    ghost small: { (length block ≤ 65536) × (parts ≤ 64) },
 }
 
 #[derive(Drop)]
 pub struct Connection {
-    streams: Vec<Stream>,
-    /// The highest stream that the client has begun.
-    last: u32,
+    streams: Streams,
     greeted: bool,
     settled: bool,
     failed: Option<u32>,
@@ -88,19 +100,23 @@ pub struct Connection {
     patience: u32,
     forgotten: Vec<u32>,
     out: Vec<u8>,
+    ghost few: { (length streams.list ≤ 100) × (patience ≤ 200) × (length forgotten ≤ 64) },
+    ghost fit: { (start ≤ 2147483647) × AllFit start streams.list × (room 65535 window ≤ 2147483647) },
 }
 
 impl Connection {
     /// A new connection, with this side's settings already in its output.
-    pub fn new() -> Connection {
+    pub fn new() -> Connection
+        ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × (result.patience ≡ 200) }
+        ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
+    {
         let mut out = Vec::new();
         Head { length: 12, kind: 4, flags: 0, stream: 0 }.put(&mut out);
         put_setting(&mut out, 3, MOST_STREAMS as u32);
         put_setting(&mut out, 6, MOST_FIELDS);
         put_window_update(&mut out, 0, MOST_BODIES - START);
         Connection {
-            streams: Vec::new(),
-            last: 0,
+            streams: Streams::new(),
             greeted: false,
             settled: false,
             failed: None,
@@ -119,9 +135,12 @@ impl Connection {
     // ---- Input
 
     /// Takes the preface or one frame off the start of the input. It gives how many bytes that was, and what they said.
-    pub fn step(&mut self, input: &[u8]) -> (usize, Event) {
+    pub fn step(&mut self, input: &[u8]) -> (usize, Event)
+        ensures { Took 64 result.1 self.old self.new }
+        ensures used { result.0 ≤ length input.now }
+    {
         if let Some(code) = self.failed {
-            return (0, Event::Over { code });
+            return (0, self.over(code));
         }
         if !self.greeted {
             return self.greet(input);
@@ -145,7 +164,10 @@ impl Connection {
         (whole, event)
     }
 
-    fn greet(&mut self, input: &[u8]) -> (usize, Event) {
+    fn greet(&mut self, input: &[u8]) -> (usize, Event)
+        ensures { Took 17 result.1 self.old self.new }
+        ensures used { result.0 ≤ length input.now }
+    {
         let count = if input.len() < 24 { input.len() } else { 24 };
         if input[..count] != PREFACE[..count] {
             return (count, self.fail(PROTOCOL_ERROR));
@@ -157,53 +179,66 @@ impl Connection {
         (24, Event::Nothing)
     }
 
-    /// Ends the connection by an error (5.4.1).
-    fn fail(&mut self, code: u32) -> Event {
-        self.failed = Some(code);
+    fn over(&mut self, code: u32) -> Event
+        ensures { Took 0 result self.old self.new }
+        ensures ending { Ending result }
+    {
         self.streams.clear();
-        put_goaway(&mut self.out, self.last, code);
         Event::Over { code }
     }
 
-    /// Ends a stream by an error (5.4.2).
-    fn abort(&mut self, stream: u32, code: u32) -> Event {
-        put_reset(&mut self.out, stream, code);
-        self.forget(stream);
-        match self.find(stream) {
-            None => self.tire(Event::Nothing),
-            Some(place) => {
-                self.streams.remove(place);
-                self.tire(Event::Reset { stream, code })
-            }
-        }
+    /// Ends the connection by an error (5.4.1).
+    fn fail(&mut self, code: u32) -> Event
+        ensures { Took 17 result self.old self.new }
+        ensures ending { Ending result }
+    {
+        self.failed = Some(code);
+        put_goaway(&mut self.out, self.streams.last(), code);
+        self.over(code)
     }
 
-    /// One more stream has ended early. A client that does it all the time loses the connection.
-    fn tire(&mut self, event: Event) -> Event {
+    /// Ends a stream by an error (5.4.2).
+    fn abort(&mut self, stream: u32, code: u32) -> Event
+        ensures { Took 30 result self.old self.new }
+        ensures ending { Ending result }
+    {
+        put_reset(&mut self.out, stream, code);
+        self.forget(stream);
+        self.drop_early(stream, code)
+    }
+
+    /// A stream has ended early, if it was there. A client that does it all the time loses the connection.
+    fn drop_early(&mut self, stream: u32, code: u32) -> Event
+        ensures { Took 17 result self.old self.new }
+        ensures ending { Ending result }
+    {
         if self.patience == 0 {
             return self.fail(ENHANCE_YOUR_CALM);
         }
         self.patience -= 1;
-        event
+        if !self.is_open(stream) {
+            return Event::Nothing;
+        }
+        self.streams.remove(stream);
+        Event::Gone { stream, code }
     }
 
-    fn forget(&mut self, stream: u32) {
+    fn forget(&mut self, stream: u32)
+        ensures {
+            (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
+            × (self.new.patience ≡ self.old.patience) × (self.new.out ≡ self.old.out)
+        }
+    {
         if self.forgotten.len() >= MOST_FORGOTTEN {
             self.forgotten.remove(0);
         }
         self.forgotten.push(stream);
     }
 
-    fn find(&self, stream: u32) -> Option<usize> {
-        for (place, one) in self.streams.iter().enumerate() {
-            if one.id == stream {
-                return Some(place);
-            }
-        }
-        None
-    }
-
-    fn take(&mut self, head: Head, payload: &[u8]) -> Result<Event, Fault> {
+    fn take(&mut self, head: Head, payload: &[u8]) -> Result<Event, Fault>
+        requires { head.length ≡ length payload.now }
+        ensures { TookOr 34 result self.old self.new }
+    {
         // Nothing can come between the frames of a header block (4.3).
         if let Some(pending) = &self.pending && (head.kind != 9 || head.stream != pending.stream) {
             return Err(Fault::OfConnection(PROTOCOL_ERROR));
@@ -244,7 +279,9 @@ impl Connection {
         }
     }
 
-    fn take_block(&mut self, mut pending: Pending, part: &[u8], is_whole: bool) -> Result<Event, Fault> {
+    fn take_block(&mut self, mut pending: Pending, part: &[u8], is_whole: bool) -> Result<Event, Fault>
+        ensures { TookOr 0 result self.old self.new }
+    {
         if pending.parts >= MOST_PARTS || part.len() > MOST_BLOCK - pending.block.len() {
             return Err(Fault::OfConnection(ENHANCE_YOUR_CALM));
         }
@@ -256,97 +293,121 @@ impl Connection {
         }
         // Whatever becomes of the stream, the table has to see the block.
         let fields = block::read(&mut self.table, &pending.block, MOST_FIELDS)?;
-        self.take_fields(pending.stream, fields, pending.ends)
+        if pending.stream <= self.streams.last() {
+            self.take_trailers(pending.stream, fields, pending.ends)
+        } else {
+            self.take_request(pending.stream, fields, pending.ends)
+        }
     }
 
-    fn take_fields(&mut self, stream: u32, fields: Vec<Field>, ends: bool) -> Result<Event, Fault> {
-        if stream <= self.last {
-            return match self.find(stream) {
-                Some(place) => {
-                    self.streams[place].take_trailers(ends)?;
-                    if !message::check_trailers(&fields) {
-                        return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
-                    }
-                    self.sweep(place);
-                    Ok(Event::Trailers { stream, fields })
-                }
-                None if self.forgotten.contains(&stream) => Ok(Event::Nothing),
-                None => Err(Fault::OfConnection(STREAM_CLOSED)),
-            };
+    fn take_trailers(&mut self, stream: u32, fields: Vec<Field>, ends: bool) -> Result<Event, Fault>
+        requires { stream ≤ self.old.streams.last }
+        ensures { TookOr 0 result self.old self.new }
+    {
+        let Some(mut one) = self.streams.get(stream) else {
+            if self.has_forgotten(stream) {
+                return Ok(Event::Nothing);
+            }
+            return Err(Fault::OfConnection(STREAM_CLOSED));
+        };
+        one.take_trailers(ends)?;
+        if !message::check_trailers(&fields) {
+            return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
         }
-        self.last = stream;
-        let phase = phase::receive(Phase::Idle, Act::Fields(ends), stream)?;
+        self.keep(one);
+        Ok(Event::Trailers { stream, fields })
+    }
+
+    fn take_request(&mut self, stream: u32, fields: Vec<Field>, ends: bool) -> Result<Event, Fault>
+        requires { self.old.streams.last < stream }
+        ensures { TookOr 0 result self.old self.new }
+    {
         if self.leaving || self.streams.len() >= MOST_STREAMS {
+            self.streams.pass(stream);
             return Err(Fault::OfStream(stream, REFUSED_STREAM));
         }
-        let Some(shape) = message::check_request(&fields) else {
-            return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
+        let missing = match message::check_request(&fields) {
+            Some(shape) => shape.length,
+            None => {
+                self.streams.pass(stream);
+                return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
+            }
         };
-        if ends && shape.length.is_some_and(|length| length > 0) {
+        if ends && let Some(missing) = missing && missing > 0 {
+            self.streams.pass(stream);
             return Err(Fault::OfStream(stream, PROTOCOL_ERROR));
         }
-        let one = Stream { id: stream, phase, window: Window::new(), credit: Credit::new(START), missing: shape.length };
-        self.streams.push(one);
+        let phase = phase::receive(Phase::Idle, Act::Fields(ends), stream)?;
+        self.streams.add(Stream { id: stream, phase, window: Window::new(), credit: Credit::new(START), missing });
         Ok(Event::Request { stream, fields, ends })
     }
 
-    fn take_data(&mut self, stream: u32, whole: u32, data: &[u8], ends: bool) -> Result<Event, Fault> {
-        if stream > self.last {
+    fn take_data(&mut self, stream: u32, whole: u32, data: &[u8], ends: bool) -> Result<Event, Fault>
+        requires { length data.now ≤ whole }
+        ensures { TookOr 26 result self.old self.new }
+    {
+        if stream > self.streams.last() {
             return Err(Fault::OfConnection(PROTOCOL_ERROR));
         }
         // Every DATA frame counts towards the connection's window, whatever becomes of its stream (6.9).
         if !self.credit.take(whole) {
             return Err(Fault::OfConnection(FLOW_CONTROL_ERROR));
         }
-        let Some(place) = self.find(stream) else {
+        let Some(mut one) = self.streams.get(stream) else {
             self.give_back(whole as usize);
-            if self.forgotten.contains(&stream) {
+            if self.has_forgotten(stream) {
                 return Ok(Event::Nothing);
             }
             return Err(Fault::OfStream(stream, STREAM_CLOSED));
         };
-        if let Err(fault) = self.streams[place].take_data(whole, data.len(), ends) {
+        if let Err(fault) = one.take_data(whole, data.len(), ends) {
             self.give_back(whole as usize);
             return Err(fault);
         }
-        let padding = whole as usize - data.len();
-        if padding > 0 {
-            self.consumed(stream, padding);
-        }
-        self.sweep(place);
-        Ok(Event::Data { stream, data: data.to_vec(), ends })
+        self.keep(one);
+        // The padding is consumed at once.
+        self.consumed(stream, whole as usize - data.len());
+        Ok(Event::Bytes { stream, bytes: data.to_vec(), ends })
     }
 
-    fn take_reset(&mut self, stream: u32, code: u32) -> Result<Event, Fault> {
-        if stream > self.last {
+    fn take_reset(&mut self, stream: u32, code: u32) -> Result<Event, Fault>
+        ensures { TookOr 17 result self.old self.new }
+    {
+        if stream > self.streams.last() {
             return Err(Fault::OfConnection(PROTOCOL_ERROR));
         }
-        match self.find(stream) {
-            None => Ok(Event::Nothing),
-            Some(place) => {
-                self.streams.remove(place);
-                Ok(self.tire(Event::Reset { stream, code }))
-            }
+        if !self.is_open(stream) {
+            return Ok(Event::Nothing);
         }
+        Ok(self.drop_early(stream, code))
     }
 
-    fn take_window_update(&mut self, stream: u32, by: u32) -> Result<Event, Fault> {
+    fn take_window_update(&mut self, stream: u32, by: u32) -> Result<Event, Fault>
+        requires { by ≤ 2147483647 }
+        ensures { TookOr 0 result self.old self.new }
+    {
         if stream == 0 {
             // SETTINGS_INITIAL_WINDOW_SIZE doesn't change this one (6.9.2).
             if !self.window.grow(START, by) {
                 return Err(Fault::OfConnection(FLOW_CONTROL_ERROR));
             }
-        } else if stream > self.last {
+        } else if stream > self.streams.last() {
             return Err(Fault::OfConnection(PROTOCOL_ERROR));
-        } else if let Some(place) = self.find(stream) && !self.streams[place].window.grow(self.start, by) {
-            return Err(Fault::OfStream(stream, FLOW_CONTROL_ERROR));
+        } else if let Some(mut one) = self.streams.get(stream) {
+            if !one.window.grow(self.start, by) {
+                return Err(Fault::OfStream(stream, FLOW_CONTROL_ERROR));
+            }
+            self.streams.put(one);
         }
-        Ok(Event::Room)
+        Ok(Event::Room { stream, by })
     }
 
-    fn take_settings(&mut self, entries: &[u8]) -> Result<Event, Fault> {
+    fn take_settings(&mut self, entries: &[u8]) -> Result<Event, Fault>
+        ensures { TookOr 9 result self.old self.new }
+    {
+        let mut size = self.start;
         let mut at = 0;
-        while at + 6 <= entries.len() {
+        while entries.len() - at >= 6 {
             let name = entries[at] as u32 * 256 + entries[at + 1] as u32;
             let value = frame::word_at(entries, at + 2);
             at += 6;
@@ -354,118 +415,184 @@ impl Connection {
                 return Err(Fault::OfConnection(PROTOCOL_ERROR));
             }
             if name == 4 {
-                if value > crate::flow::MAX {
+                if value > crate::flow::MAX || !self.streams.all_fit(value) {
                     return Err(Fault::OfConnection(FLOW_CONTROL_ERROR));
                 }
-                for stream in &self.streams {
-                    if !stream.window.fits(value) {
-                        return Err(Fault::OfConnection(FLOW_CONTROL_ERROR));
-                    }
-                }
-                self.start = value;
+                size = value;
             }
             if name == 5 && (value < 16_384 || value > 16_777_215) {
                 return Err(Fault::OfConnection(PROTOCOL_ERROR));
             }
         }
+        self.start = size;
         Head { length: 0, kind: 4, flags: 1, stream: 0 }.put(&mut self.out);
-        Ok(Event::Room)
+        Ok(Event::Start { size })
     }
 
-    /// Removes a stream that both sides have ended.
-    fn sweep(&mut self, place: usize) {
-        if self.streams[place].phase == Phase::Closed {
-            self.streams.remove(place);
-            if self.patience < PATIENCE {
-                self.patience += 1;
+    fn has_forgotten(&self, stream: u32) -> bool {
+        for one in &self.forgotten {
+            if *one == stream {
+                return true;
             }
+        }
+        false
+    }
+
+    /// Puts a stream back after a frame. One that both sides have ended is gone.
+    fn keep(&mut self, one: Stream)
+        requires {
+            ((one.phase ≡ Idle) → ⊥) × ((old : Stream) × (at self.old.streams.list one.id ≡ Some old))
+            × (room self.old.start one.window ≤ 2147483647)
+        }
+        ensures {
+            (id : ℕ) → at self.new.streams.list id ≡ cond (eqb id one.id) (kept one) (at self.old.streams.list id)
+        }
+        ensures rest {
+            (self.new.streams.last ≡ self.old.streams.last) × SameWindow self.old self.new
+            × (self.new.credit ≡ self.old.credit) × (self.new.out ≡ self.old.out)
+        }
+        ensures energy { energy self.new ≤ energy self.old }
+    {
+        let count = self.streams.len();
+        self.streams.put(one);
+        if self.streams.len() < count && self.patience < PATIENCE {
+            self.patience += 1;
         }
     }
 
     // ---- What the program does
 
     /// Bytes to send to the client, which it then no longer holds.
-    pub fn take_output(&mut self) -> Vec<u8> {
+    pub fn take_output(&mut self) -> Vec<u8>
+        ensures { (result ≡ self.old.out) × (self.new.out ≡ []) }
+        ensures rest {
+            (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
+            × (energy self.new ≡ energy self.old)
+        }
+    {
         std::mem::take(&mut self.out)
     }
 
-    pub fn output_len(&self) -> usize {
+    pub fn output_len(&self) -> usize
+        ensures { result ≡ length self.now.out }
+    {
         self.out.len()
     }
 
-    pub fn is_open(&self, stream: u32) -> bool {
-        self.find(stream).is_some()
+    pub fn is_open(&self, stream: u32) -> bool
+        ensures { elim result [ true ↦ (one : Stream) × (at self.now.streams.list stream ≡ Some one) | false ↦ at self.now.streams.list stream ≡ None ] }
+    {
+        self.streams.get(stream).is_some()
     }
 
-    pub fn open_streams(&self) -> usize {
+    pub fn open_streams(&self) -> usize
+        ensures { result ≡ length self.now.streams.list }
+    {
         self.streams.len()
     }
 
-    /// Sends fields on a stream: those of a response, or its trailers, which `end` it. It is false if the stream is gone,
-    /// or this side has ended it.
-    pub fn send_fields(&mut self, stream: u32, fields: &[Field], ends: bool) -> bool {
-        let Some(place) = self.find(stream) else {
+    /// Sends fields on a stream: those of a response, or its trailers, which `end` it. It is false if the stream is
+    /// gone, if this side has ended it, or if a name or value has 2^28 bytes or more.
+    pub fn send_fields(&mut self, stream: u32, fields: &[Field], ends: bool) -> bool
+        ensures {
+            elim result [
+                | true ↦ Sent stream (Fields ends) self.old self.new × (self.new.window ≡ self.old.window)
+                    × (bytes : List ℕ) × Split stream 1 (ends_flag ends) (block_of fields.now) bytes
+                    × (self.new.out ≡ self.old.out ++ bytes)
+                | false ↦ self.new ≡ self.old
+            ]
+        }
+    {
+        let Some(mut one) = self.streams.get(stream) else {
             return false;
         };
-        let Some(phase) = phase::send(self.streams[place].phase, Act::Fields(ends)) else {
+        let Some(phase) = phase::send(one.phase, Act::Fields(ends)) else {
             return false;
         };
-        self.streams[place].phase = phase;
+        if !block::are_short(fields) {
+            return false;
+        }
+        one.phase = phase;
+        self.keep(one);
         put_fields(&mut self.out, stream, fields, ends);
-        self.sweep(place);
         true
     }
 
     /// Sends as much of these bytes as one frame and the windows allow, and gives how many that was. If it was all of
     /// them and it `ends`, that ends the response. It gives none if the stream is gone, or this side has ended it.
-    pub fn send_data(&mut self, stream: u32, data: &[u8], ends: bool) -> Option<usize> {
-        let place = self.find(stream)?;
-        let room = self.room_at(place);
+    pub fn send_data(&mut self, stream: u32, data: &[u8], ends: bool) -> Option<usize>
+        ensures {
+            elim result [
+                | Some count ↦ ((count ≡ 0) × (self.new ≡ self.old))
+                    ⊎ SentData stream count data.now (ends && eqb count (length data.now)) self.old self.new
+                | None ↦ self.new ≡ self.old
+            ]
+        }
+    {
+        let mut one = self.streams.get(stream)?;
+        let room = least(least(self.window.room(START), one.window.room(self.start)), MOST_PAYLOAD);
         let count = if data.len() < room as usize { data.len() as u32 } else { room };
         let ends = ends && count as usize == data.len();
-        let phase = phase::send(self.streams[place].phase, Act::Content(ends))?;
+        let phase = phase::send(one.phase, Act::Content(ends))?;
         if count == 0 && !ends {
             return Some(0);
         }
-        self.streams[place].phase = phase;
+        one.phase = phase;
+        one.window.spend(self.start, count);
         self.window.spend(START, count);
-        self.streams[place].window.spend(self.start, count);
+        self.keep(one);
         Head { length: count, kind: 0, flags: if ends { 1 } else { 0 }, stream }.put(&mut self.out);
         self.out.extend_from_slice(&data[..count as usize]);
-        self.sweep(place);
         Some(count as usize)
     }
 
-    /// How much one frame may have.
-    fn room_at(&self, place: usize) -> u32 {
-        let all = self.window.room(START);
-        let one = self.streams[place].window.room(self.start);
-        let both = if all < one { all } else { one };
-        if both < MOST_PAYLOAD { both } else { MOST_PAYLOAD }
-    }
-
     /// Ends a stream early.
-    pub fn reset(&mut self, stream: u32, code: u32) {
-        if let Some(place) = self.find(stream) {
-            self.streams.remove(place);
-            self.forget(stream);
-            put_reset(&mut self.out, stream, code);
+    pub fn reset(&mut self, stream: u32, code: u32)
+        ensures {
+            (self.new ≡ self.old)
+            ⊎ (Sent stream Abort self.old self.new × (self.new.window ≡ self.old.window)
+              × (self.new.out ≡ self.old.out ++ head_bytes (record { length = 4; kind = 3; flags = 0; stream = stream }) ++ word_bytes code))
         }
+    {
+        if !self.is_open(stream) {
+            return;
+        }
+        self.streams.remove(stream);
+        self.forget(stream);
+        put_reset(&mut self.out, stream, code);
     }
 
     /// The program has consumed this much of a body, so the client may send as much again.
-    pub fn consumed(&mut self, stream: u32, count: usize) {
+    pub fn consumed(&mut self, stream: u32, count: usize)
+        ensures { held self.new.credit ≡ held self.old.credit - count }
+        ensures phases {
+            (self.new.streams.last ≡ self.old.streams.last)
+            × ((id : ℕ) → phase_in self.new.streams id ≡ phase_in self.old.streams id)
+        }
+        ensures others { OnlyAt stream self.old.streams self.new.streams }
+        ensures rest {
+            SameWindow self.old self.new × (energy self.new ≤ energy self.old)
+            × (length self.new.out ≤ length self.old.out + 26)
+        }
+    {
         self.give_back(count);
-        if let Some(place) = self.find(stream) {
-            let one = &mut self.streams[place];
+        if let Some(mut one) = self.streams.get(stream) {
             let by = one.credit.consume(count);
-            if by > 0 && (one.phase == Phase::Open || one.phase == Phase::HalfClosedLocal) {
+            // The client sends no more on a stream that it has ended.
+            if by > 0 && one.phase != Phase::HalfClosedRemote {
                 put_window_update(&mut self.out, stream, by);
             }
+            self.keep(one);
         }
     }
 
-    fn give_back(&mut self, count: usize) {
+    fn give_back(&mut self, count: usize)
+        ensures { held self.new.credit ≡ held self.old.credit - count }
+        ensures rest {
+            (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new
+            × (energy self.new ≡ energy self.old) × (length self.new.out ≤ length self.old.out + 13)
+        }
+    {
         let by = self.credit.consume(count);
         if by > 0 {
             put_window_update(&mut self.out, 0, by);
@@ -473,21 +600,40 @@ impl Connection {
     }
 
     /// Lets this many more streams end early. A server calls it as time passes.
-    pub fn forgive(&mut self, count: u32) {
+    pub fn forgive(&mut self, count: u32)
+        ensures { energy self.new ≤ energy self.old + count }
+        ensures rest {
+            (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
+            × (self.new.out ≡ self.old.out)
+        }
+    {
         self.patience = if count < PATIENCE - self.patience { self.patience + count } else { PATIENCE };
     }
 
     /// Tells the client to begin no more streams here (6.8). Those that are open go on.
-    pub fn leave(&mut self) {
+    pub fn leave(&mut self)
+        ensures {
+            (self.new.streams ≡ self.old.streams) × SameWindow self.old self.new × (self.new.credit ≡ self.old.credit)
+            × (energy self.new ≡ energy self.old) × (length self.new.out ≤ length self.old.out + 17)
+        }
+    {
         if !self.leaving && self.failed.is_none() {
             self.leaving = true;
-            put_goaway(&mut self.out, self.last, NO_ERROR);
+            put_goaway(&mut self.out, self.streams.last(), NO_ERROR);
         }
     }
 
-    pub fn is_leaving(&self) -> bool {
+    pub fn is_leaving(&self) -> bool
+        ensures { result ≡ self.now.leaving }
+    {
         self.leaving
     }
+}
+
+fn least(a: u32, b: u32) -> u32
+    ensures { (result ≤ a) × (result ≤ b) × ((result ≡ a) ⊎ (result ≡ b)) }
+{
+    if a < b { a } else { b }
 }
 
 // ---- Frames
@@ -498,24 +644,42 @@ fn put_setting(out: &mut Vec<u8>, name: u8, value: u32) {
     put_word(out, value);
 }
 
-fn put_window_update(out: &mut Vec<u8>, stream: u32, by: u32) {
+fn put_window_update(out: &mut Vec<u8>, stream: u32, by: u32)
+    ensures {
+        out.new ≡ out.old ++ head_bytes (record { length = 4; kind = 8; flags = 0; stream = stream }) ++ word_bytes by
+    }
+{
     Head { length: 4, kind: 8, flags: 0, stream }.put(out);
     put_word(out, by);
 }
 
-fn put_reset(out: &mut Vec<u8>, stream: u32, code: u32) {
+fn put_reset(out: &mut Vec<u8>, stream: u32, code: u32)
+    ensures {
+        out.new ≡ out.old ++ head_bytes (record { length = 4; kind = 3; flags = 0; stream = stream }) ++ word_bytes code
+    }
+{
     Head { length: 4, kind: 3, flags: 0, stream }.put(out);
     put_word(out, code);
 }
 
-fn put_goaway(out: &mut Vec<u8>, last: u32, code: u32) {
+fn put_goaway(out: &mut Vec<u8>, last: u32, code: u32)
+    ensures {
+        out.new
+        ≡ out.old ++ head_bytes (record { length = 8; kind = 7; flags = 0; stream = 0 }) ++ word_bytes last ++ word_bytes code
+    }
+{
     Head { length: 8, kind: 7, flags: 0, stream: 0 }.put(out);
     put_word(out, last);
     put_word(out, code);
 }
 
 /// A HEADERS frame, and CONTINUATION frames if the block is too long for one.
-fn put_fields(out: &mut Vec<u8>, stream: u32, fields: &[Field], ends: bool) {
+fn put_fields(out: &mut Vec<u8>, stream: u32, fields: &[Field], ends: bool)
+    requires { AreShort fields.now }
+    ensures {
+        (bytes : List ℕ) × Split stream 1 (ends_flag ends) (block_of fields.now) bytes × (out.new ≡ out.old ++ bytes)
+    }
+{
     let mut block = Vec::new();
     block::put(&mut block, fields);
     let mut rest = &block[..];

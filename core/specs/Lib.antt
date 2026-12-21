@@ -1,5 +1,6 @@
 pub mod Bits
 pub mod Blocks
+pub mod Connections
 pub mod Examples
 pub mod Flow
 pub mod Frames

@@ -1,0 +1,119 @@
+-- What a connection does, said of all its streams at once.
+from Rattle.h2_core.specs.Flow use Moves, granted, room, spent
+from Rattle.h2_core.specs.Frames use head_bytes
+from Rattle.h2_core.specs.Phases use Receives, Sends
+from Rattle.h2_core.specs.Streams use OnlyAt, at, phase_in
+from Rattle.h2_core.types use
+    Abort, Content, Fields, connection-Connection as Connection, connection-Event as Event,
+    Nothing, Over, Request,
+    Bytes, Gone, Room, Start, Trailers,
+    Wait, fault-Fault as Fault, flow-Window as Window, phase-Act as Act, phase-Phase as Phase,
+    stream-Credit as Credit, stream-Stream as Stream, streams-Streams as Streams
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from native.List use length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌
+
+-- ---- What an event says
+
+-- The client's highest stream may have gone up, which closes those that it skipped. Nothing else has changed.
+abbrev pub Quiet : (old new : Streams) → Type 0
+Quiet old new = (old.last ≤ new.last) × ((id : ℕ) → at new.list id ≡ at old.list id)
+
+-- What may be sent hasn't changed.
+abbrev pub SameWindow : (old new : Connection) → Type 0
+SameWindow old new = (new.window ≡ old.window) × (new.start ≡ old.start)
+
+abbrev pub Received : (id : ℕ) → Act → (old new : Connection) → Type 0
+Received id act old new =
+    Receives (phase_in old.streams id) act (phase_in new.streams id)
+    × OnlyAt id old.streams new.streams × (old.streams.last ≤ new.streams.last) × SameWindow old new
+
+-- One stream's window has gone up by this much, or the stream is gone.
+abbrev pub Granted : (by : ℕ) → (old new : Option Stream) → Type 0
+Granted by None new = new ≡ None
+Granted by (Some old) new =
+    (one : Stream) × (new ≡ Some one) × (one.phase ≡ old.phase) × (one.id ≡ old.id) × Moves (granted by) old.window one.window
+
+-- What has happened to the streams and windows if the connection gives this event.
+abbrev pub Says : Event → (old new : Connection) → Type 0
+Says Wait old new = Quiet old.streams new.streams × SameWindow old new
+Says Nothing old new = Quiet old.streams new.streams × SameWindow old new
+Says (Request id fields ends) old new = Received id (Fields ends) old new
+Says (Bytes id bytes ends) old new = Received id (Content ends) old new
+Says (Trailers id fields) old new = Received id (Fields true) old new
+Says (Gone id code) old new = ((one : Stream) × (at old.streams.list id ≡ Some one)) × Received id Abort old new
+Says (Room id by) old new =
+    (new.start ≡ old.start) × (new.streams.last ≡ old.streams.last) × OnlyAt id old.streams new.streams
+    × (((id ≡ 0) × (at new.streams.list id ≡ at old.streams.list id) × Moves (granted by) old.window new.window)
+      ⊎ ((new.window ≡ old.window) × Granted by (at old.streams.list id) (at new.streams.list id)))
+Says (Start size) old new =
+    Quiet old.streams new.streams × (new.window ≡ old.window) × (new.start ≡ size)
+Says (Over code) old new = new.streams.list ≡ []
+
+-- ---- What the client can make the server keep or do
+
+-- How much of the bodies the program holds, or hasn't said that it has consumed.
+abbrev pub held : Credit → ℕ
+held credit = credit.most - (credit.left + credit.owed)
+
+abbrev pub carried : Event → ℕ
+carried (Bytes _ bytes _) = length bytes
+carried _ = 0
+
+-- Every request gives the client one, and every one that ends early takes two. So there are never more of those than
+-- the patience at the start, plus the requests that didn't end early.
+abbrev pub energy : Connection → ℕ
+energy it = it.patience + length it.streams.list
+
+abbrev pub gives : Event → ℕ
+gives (Request _ _ _) = 1
+gives _ = 0
+
+abbrev pub takes : Event → ℕ
+takes (Gone _ _) = 2
+takes _ = 0
+
+-- What may come of an error.
+abbrev pub Ending : Event → Type 0
+Ending event = elim event [ | Nothing ↦ ⊤ | Gone _ _ ↦ ⊤ | Over _ ↦ ⊤ | _ ↦ ⊥ ]
+
+-- What every step keeps to.
+abbrev pub Took : (most : ℕ) → Event → (old new : Connection) → Type 0
+Took most event old new =
+    Says event old new × (length new.out ≤ length old.out + most) × (held new.credit ≡ held old.credit + carried event)
+    × (energy new + takes event ≤ energy old + gives event)
+
+-- The same for a frame that turned out to be wrong, before anything is done about it.
+abbrev pub TookOr : (most : ℕ) → Result Event Fault → (old new : Connection) → Type 0
+TookOr most (Ok event) old new = Took most event old new
+TookOr most (Err _) old new = Took most Nothing old new
+
+-- ---- What the program sends
+
+abbrev pub ends_flag : Bool → ℕ
+ends_flag ends = cond ends 1 0
+
+abbrev pub Sent : (id : ℕ) → Act → (old new : Connection) → Type 0
+Sent id act old new =
+    Sends (phase_in old.streams id) act (phase_in new.streams id) × OnlyAt id old.streams new.streams
+    × (new.streams.last ≡ old.streams.last) × (new.start ≡ old.start) × (new.credit ≡ old.credit) × (energy new ≤ energy old)
+
+-- A header block as a HEADERS frame and the CONTINUATION frames that it needs.
+pub data Split : (id kind flags : ℕ) → (block bytes : List ℕ) → Type 0 where
+  whole : {id kind flags : ℕ} {block : List ℕ} → length block ≤ 16384
+      → Split id kind flags block
+        (head_bytes (record { length = length block; kind = kind; flags = flags + 4; stream = id }) ++ block)
+  part : {id kind flags : ℕ} {first rest bytes : List ℕ} → length first ≡ 16384 → Split id 9 0 rest bytes
+      → Split id kind flags (first ++ rest)
+        (head_bytes (record { length = 16384; kind = kind; flags = flags; stream = id }) ++ first ++ bytes)
+
+-- One DATA frame with the first of these bytes, as many as fit both windows.
+abbrev pub SentData : (id count : ℕ) → (bytes : List ℕ) → (ends : Bool) → (old new : Connection) → Type 0
+SentData id count bytes ends old new =
+    Sent id (Content ends) old new
+    × (count ≤ 16384) × (count ≤ length bytes)
+    × (count ≤ room 65535 old.window) × Moves (spent count) old.window new.window
+    × ((one : Stream) × (at old.streams.list id ≡ Some one) × (count ≤ room old.start one.window)
+      × ((now : Stream) → at new.streams.list id ≡ Some now → Moves (spent count) one.window now.window))
+    × (new.out ≡ old.out ++ head_bytes (record { length = count; kind = 0; flags = ends_flag ends; stream = id }) ++ take count bytes)

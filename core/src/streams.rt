@@ -115,11 +115,18 @@ impl Streams {
         ensures { (other : ℕ) → at self.new.list other ≡ cond (eqb other id) None (at self.old.list other) }
         ensures last { self.new.last ≡ self.old.last }
         ensures len { length self.new.list ≤ length self.old.list }
+        ensures fewer { (at self.old.list id ≡ None) ⊎ (length self.new.list + 1 ≡ length self.old.list) }
         ensures fit { (start : ℕ) → AllFit start self.old.list → AllFit start self.new.list }
     {
         if let Some(place) = self.place(id) {
             self.remove_at(place);
         }
+    }
+
+    pub fn clear(&mut self)
+        ensures { (self.new.list ≡ []) × (self.new.last ≡ self.old.last) }
+    {
+        self.list.clear();
     }
 
     /// The client has begun this stream, and no lower one can begin any more.

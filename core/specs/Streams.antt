@@ -1,8 +1,8 @@
 -- The open streams of a connection, seen as what is at each number.
 from Rattle.h2_core.specs.Flow use room
-from Rattle.h2_core.specs.Phases use Receives, Sends
-from Rattle.h2_core.types use Closed, HalfClosedLocal, HalfClosedRemote, Idle, Open, phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
-from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ⊤
+from Rattle.h2_core.specs.Phases use Receives, Sends, after_receiving
+from Rattle.h2_core.types use Closed, HalfClosedLocal, HalfClosedRemote, Idle, Open, fault-Fault as Fault, phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ⊤
 from native.Bool use eqb, leb
 from std.Bool use cond
 from std.List use List, [], ◌∷◌
@@ -60,3 +60,12 @@ Evolves old new = (old.last ≤ new.last) × ((id : ℕ) → Path (phase_in old 
 -- Nothing about any other stream has changed.
 abbrev pub OnlyAt : (id : ℕ) → (old new : Streams) → Type 0
 OnlyAt id old new = (other : ℕ) → (other ≡ id → ⊥) → at new.list other ≡ at old.list other
+
+-- A stream after a frame from the client: the error is the RFC's if the state doesn't allow the frame.
+abbrev pub TookFrame : Act → Result ⊤ Fault → (old new : Stream) → Type 0
+TookFrame act result old new =
+    (new.id ≡ old.id) × (new.window ≡ old.window)
+    × elim (after_receiving old.phase act old.id) [
+        | Err fault ↦ result ≡ Err fault
+        | Ok phase ↦ result ≡ Ok tt → new.phase ≡ phase
+      ]

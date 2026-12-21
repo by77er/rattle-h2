@@ -1,6 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.h2_core.crate.given use hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, streams-impl-Streams-all_fit-given, streams-impl-Streams-place-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
+from Rattle.h2_core.crate.given use hpack-block-are_short-given, connection-impl-Connection-take_settings-given, connection-put_fields-given, hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, streams-impl-Streams-all_fit-given, streams-impl-Streams-place-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
+from Rattle.h2_core.specs.Connections use Split, ends_flag
 from Rattle.h2_core.specs.Bits use bits, low_bits
 from Rattle.h2_core.specs.Numbers use later_of, number_of
 from Rattle.h2_core.specs.Huffman use bytes_fed, coded, ones, start
@@ -11,7 +12,7 @@ from RattleGenerated.Prelude use Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌
 from native.Bool use eqb
 from native.List use drop, length
 from std.Bool use cond
-from std.List use [], ◌++◌
+from std.List use List, [], ◌++◌
 
 abbrev pub huffman-decode {𝓁} : huffman-decode-given {𝓁, _}
 huffman-decode = record {
@@ -89,3 +90,24 @@ abbrev pub streams-impl-Streams-all_fit {𝓁} : streams-impl-Streams-all_fit-gi
 streams-impl-Streams-all_fit = record {
   loop-one = λ now. AllFit now.args.start now.one-iterator → AllFit now.args.start now.args.self.now.list;
 }
+
+abbrev pub connection-impl-Connection-take_settings {𝓁} : connection-impl-Connection-take_settings-given {𝓁, _}
+connection-impl-Connection-take_settings = record {
+  loop-entries = λ now.
+      (now.at ≤ length now.args.entries.now) × (now.size ≤ 2147483647) × AllFit now.size now.args.self.old.streams.list;
+  loop-entries-measure = λ now. length now.entries - now.at;
+}
+
+-- Whatever finishes the rest also finishes the whole.
+abbrev pub connection-put_fields {𝓁} : connection-put_fields-given {𝓁, _}
+connection-put_fields = record {
+  loop-rest = λ now.
+      (now.kind < 256) × (now.flags ≤ 1)
+      × ((last : List ℕ) → Split now.args.stream now.kind now.flags now.rest.now last
+        → (bytes : List ℕ) × Split now.args.stream 1 (ends_flag now.args.ends) (block_of now.args.fields.now) bytes
+          × (now.out.old ++ last ≡ now.args.out.old ++ bytes));
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub hpack-block-are_short {𝓁} : hpack-block-are_short-given {𝓁, _}
+hpack-block-are_short = record { loop-field = λ now. AreShort now.field-iterator → AreShort now.args.fields.now }

@@ -1,0 +1,103 @@
+-- Steps of a connection, from what they do to one stream.
+from Rattle.h2_core.crate.proofs.PhaseLaws use follows_received, follows_sent
+from Rattle.h2_core.crate.proofs.StreamLaws use fits_at, live_at, none_above
+from Rattle.h2_core.specs.Connections use Ending, Split, Took, ends_flag, part
+from Rattle.h2_core.specs.Flow use room
+from Rattle.h2_core.specs.Phases use Receives, Sends, after_receiving, after_sending
+from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between, IsLive, at, kept, phase_in, phase_or
+from Rattle.h2_core.types use
+    Abort, Closed, Gone, Idle, Nothing, connection-Connection as Connection, connection-Event as Event,
+    phase-Act as Act, phase-Phase as Phase, stream-Stream as Stream, streams-Streams as Streams
+from RattleGenerated.Prelude use None, Ok, Option, Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.h2_core.specs.Frames use head_bytes
+from native.List use length
+from std.List use List, ◌++◌
+from std.Path use refl, subst, sym
+
+-- What is known of a stream that is there.
+pub is_there : (start last id : ℕ) (list : List Stream) (one : Stream) → Between 0 list last → AllLive list
+    → AllFit start list → at list id ≡ Some one
+    → IsLive one × (one.id ≡ id) × (id ≤ last) × (room start one.window ≤ 2147483647)
+is_there start last id list one between live fit is =
+    grind (live_at list id one live is, fits_at start list id one fit is, none_above 0 last list id between)
+
+pub not_idle_received : (old new : Phase) (act : Act) (id : ℕ) → after_receiving old act id ≡ Ok new → (old ≡ Idle → ⊥)
+    → new ≡ Idle → ⊥
+not_idle_received old new act id is begun = grind (is, begun)
+
+pub not_idle_sent : (old new : Phase) (act : Act) → after_sending old act ≡ Some new → (old ≡ Idle → ⊥)
+    → new ≡ Idle → ⊥
+not_idle_sent old new act is begun = grind (is, begun)
+
+phase_kept : (one : Stream) (last id : ℕ) → id ≤ last → phase_or (kept one) last id ≡ one.phase
+phase_kept one last id begun = grind (begun)
+
+pub receives_on : (old new : Streams) (id : ℕ) (before one : Stream) (act : Act) → at old.list id ≡ Some before
+    → id ≤ new.last → at new.list id ≡ kept one → after_receiving before.phase act id ≡ Ok one.phase
+    → Receives (phase_in old id) act (phase_in new id)
+receives_on old new id before one act there begun now is =
+    let was : before.phase ≡ phase_in old id = grind only there in
+    let will : one.phase ≡ phase_in new id = grind only (now, phase_kept one new.last id begun) in
+    subst (λ phase. Receives phase act (phase_in new id)) was
+      (subst (Receives before.phase act) will ((follows_received before.phase one.phase act id).0 is))
+
+pub sends_on : (old new : Streams) (id : ℕ) (before one : Stream) (act : Act) → at old.list id ≡ Some before
+    → id ≤ new.last → at new.list id ≡ kept one → after_sending before.phase act ≡ Some one.phase
+    → Sends (phase_in old id) act (phase_in new id)
+sends_on old new id before one act there begun now is =
+    let was : before.phase ≡ phase_in old id = grind only there in
+    let will : one.phase ≡ phase_in new id = grind only (now, phase_kept one new.last id begun) in
+    subst (λ phase. Sends phase act (phase_in new id)) was
+      (subst (Sends before.phase act) will ((follows_sent before.phase one.phase act).0 is))
+
+-- A stream that is taken away has been reset, by the client or by this side.
+pub reset_on : (old new : Streams) (id : ℕ) (before : Stream) → at old.list id ≡ Some before → IsLive before → id ≤ new.last
+    → at new.list id ≡ None
+    → Receives (phase_in old id) Abort (phase_in new id) × Sends (phase_in old id) Abort (phase_in new id)
+reset_on old new id before there live begun gone =
+    let was : before.phase ≡ phase_in old id = grind only there in
+    let will : Closed ≡ phase_in new id = grind only (gone, begun) in
+    ( subst (λ phase. Receives phase Abort (phase_in new id)) was
+        (subst (Receives before.phase Abort) will
+          ((follows_received before.phase Closed Abort id).0 (grind (live))))
+    , subst (λ phase. Sends phase Abort (phase_in new id)) was
+        (subst (Sends before.phase Abort) will ((follows_sent before.phase Closed Abort).0 (grind (live)))) )
+
+-- The same, without a name for what was there.
+pub gone_on : (old new : Streams) (id : ℕ) → Between 0 old.list old.last → AllLive old.list → (at old.list id ≡ None → ⊥)
+    → old.last ≤ new.last → at new.list id ≡ None
+    → Receives (phase_in old id) Abort (phase_in new id) × Sends (phase_in old id) Abort (phase_in new id)
+gone_on old new id between live there more gone =
+    by_what (at old.list id) refl
+  where
+    by_what : (was : Option Stream) → at old.list id ≡ was
+        → Receives (phase_in old id) Abort (phase_in new id) × Sends (phase_in old id) Abort (phase_in new id)
+    by_what None is = absurd (there is)
+    by_what (Some before) is =
+        reset_on old new id before is (live_at old.list id before live is).0
+          (grind (none_above 0 old.last old.list id between, is, more)) gone
+
+pub opens_on : (old new : Streams) (id : ℕ) (one : Stream) (act : Act) → Between 0 old.list old.last → old.last < id
+    → at new.list id ≡ Some one → after_receiving Idle act id ≡ Ok one.phase
+    → Receives (phase_in old id) act (phase_in new id)
+opens_on old new id one act between fresh now is =
+    let was : Idle ≡ phase_in old id = grind (none_above 0 old.last old.list id between fresh, fresh) in
+    let will : one.phase ≡ phase_in new id = grind only now in
+    subst (λ phase. Receives phase act (phase_in new id)) was
+      (subst (Receives Idle act) will ((follows_received Idle one.phase act id).0 is))
+
+-- A frame that was wrong changes nothing that shows, so what follows it is all that happened.
+pub after_error : (first second : ℕ) (event : Event) (old middle new : Connection) → Ending event
+    → Took first Nothing old middle → Took second event middle new → Took (first + second) event old new
+after_error first second (Gone id code) old middle new ending before (((one, there), (receives, others, more, same_window)), less, held, tired) =
+    let same : phase_in middle.streams id ≡ phase_in old.streams id = grind only (there, before) in
+    ( ( (one, grind only (there, before))
+      , ( subst (λ phase. Receives phase Abort (phase_in new.streams id)) same receives, grind (others, before), grind (more, before), grind (same_window, before)) )
+    , grind (less, before), grind (held, before), grind (tired, before))
+after_error first second event old middle new ending before after = grind (ending, before, after)
+
+-- One more frame of a header block.
+pub one_more : (id kind flags : ℕ) (first rest bytes : List ℕ) → length first ≡ 16384 → Split id 9 0 rest bytes
+    → Split id kind flags (first ++ rest)
+      (head_bytes (record { length = 16384; kind = kind; flags = flags; stream = id }) ++ first ++ bytes)
+one_more id kind flags first rest bytes size later = part size later
