@@ -8,6 +8,7 @@
 #![targets("x86_64-linux")]
 
 mod boxes;
+pub mod clock;
 mod lock;
 mod mailbox;
 pub mod request;
@@ -15,8 +16,10 @@ pub mod server;
 pub mod transport;
 mod wakers;
 
+pub use clock::{Clock, Since};
 pub use h2_core::fault;
 pub use h2_core::hpack::table::Field;
+pub use h2_core::patience::Patience;
 pub use request::{Body, Request, Reset, Response, ResponseBody};
 pub use server::{Control, Error, Server};
 pub use transport::Transport;

@@ -11,9 +11,9 @@ from Rattle.h2_core.crate.needs {𝓁} use
     connection-put_window_update-returns-clause-whole-goal,
     connection-put_reset-returns-clause-whole-goal,
     connection-put_control-returns-clause-whole-goal,
-    connection-put_goaway-returns-clause-whole-goal,
+    connection-impl-Connection-say_goodbye-returns-clause-whole-goal,
     connection-put_fields-returns-clause-whole-goal,
-    connection-impl-Connection-step-returns-clause-input-goal, connection-impl-Connection-take_or_end-returns-goal, connection-impl-Connection-take_or_end-returns-clause-input-goal,
+    connection-impl-Connection-step-returns-clause-alone-goal, connection-impl-Connection-step-returns-clause-input-goal, connection-impl-Connection-take_or_end-returns-goal, connection-impl-Connection-take_or_end-returns-clause-input-goal,
     connection-impl-Connection-take-returns-clause-input-goal,
     connection-impl-Connection-abort-returns-goal,
     connection-impl-Connection-take_settings-loop-entries-preserved-goal,
@@ -46,23 +46,27 @@ from Rattle.h2_core.crate.needs {𝓁} use
     connection-put_fields-returns-goal,
     streams-impl-Streams-clear-invariant_of-self-goal,
     hpack-block-are_short-loop-field-preserved-goal,
-    hpack-block-are_short-returns-goal
+    hpack-block-are_short-returns-goal,
+    connection-impl-Connection-send_fields-returns-clause-right-goal,
+    hpack-table-fit-loop-field-preserved-goal, hpack-table-fit-returns-then-not-fits-goal, hpack-table-fit-returns-goal
 from Rattle.h2_core.crate.proofs.ConnectionLaws use
     behind,
-    after_error, gone_on, is_there, next_setting, no_more_settings, not_idle_received, not_idle_sent, one_more, opens_on, opens_sent, receives_on, sends_on
-from Rattle.h2_core.crate.proofs.ItemLaws use adds_body, adds_fields, after_preface, from_nothing, in_range, works
+    after_error, gone_on, is_there, next_setting, no_more_settings, not_idle_received, not_idle_sent, one_more, opens_on, opens_sent, owes_the_same, receives_on, reset_costs, stays_open, kept_or_gone, sends_on
+from Rattle.h2_core.crate.proofs.ItemLaws use adds_body, adds_fields, after_preface, by_none, by_one, by_one_at, from_nothing, goodbye, in_range, works
 from Rattle.h2_core.crate.proofs.Rules use lists
 from Rattle.h2_core.specs.Blocks use AreShort
 from Rattle.h2_core.specs.Connections use Split, whole
 from Rattle.h2_core.specs.Frames use head_bytes, read_head, word_bytes
-from Rattle.h2_core.specs.Items use Works
+from Rattle.h2_core.specs.Items use Grows, GrowsBy, fields_item
+from Rattle.h2_core.specs.Tables use all_sizes, size_of
+from native.Bool use leb
 from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between
 from native.Bool use eqb
 from native.List use drop, get_elem?-eq-get_or, length, take
-from std.Bool use ◌&&◌
+from std.Bool use false, ◌&&◌
 from std.List use take-append-drop, ◌++◌
 from std.Path use refl, subst
-from RattleGenerated.Prelude use None, inr, ◌≡◌
+from RattleGenerated.Prelude use None, inr, ℕ, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
 from Rattle.h2_core.types use Fields, connection-PREFACE
 
 pub connection-impl-Connection-with-invariant_of-result : connection-impl-Connection-with-invariant_of-result-goal
@@ -98,9 +102,20 @@ connection-impl-Connection-step-returns-clause-input known some greeted =
     , grind only (stays, greeted)
     , inr ( grind only (known.whole.is, head), grind only (tells, same, head) ) )
 
+pub connection-impl-Connection-step-returns-clause-alone : connection-impl-Connection-step-returns-clause-alone-goal
+connection-impl-Connection-step-returns-clause-alone known some greeted fine frame id ends bytes is small ends_ left =
+    let input = known.args.input.now in
+    let head = known.read-head.ensures.value in
+    let long = known.len-2.ensures.value in
+    let same : known.index.result.now ≡ take (read_head input).length (drop 9 input) =
+        grind only (known.index.ensures.value, known.whole.is, head, known.if-len-whole.is, long,
+          behind (read_head input).length input) in
+    let (begins, goes) = known.take_or_end.ensures.alone frame id ends bytes (grind only (is, same, head)) ends_ left in
+    grind (begins, goes, fine, known.take_or_end.ensures.value)
+
 pub connection-impl-Connection-abort-returns : connection-impl-Connection-abort-returns-goal
 connection-impl-Connection-abort-returns known =
-    grind (lists, after_error 13 17)
+    grind (lists, after_error 13 17, reset_costs known.args.self.old known.args.self.new known.args.stream known.args.code)
 
 pub connection-impl-Connection-drop_early-returns : connection-impl-Connection-drop_early-returns-goal
 connection-impl-Connection-drop_early-returns known =
@@ -114,7 +129,8 @@ connection-impl-Connection-take_trailers-keep-requires known =
 
 pub connection-impl-Connection-take_trailers-returns : connection-impl-Connection-take_trailers-returns-goal
 connection-impl-Connection-take_trailers-returns known =
-    grind (lists, is_there known.args.self.old.start known.args.self.old.streams.last known.args.stream known.args.self.old.streams.list, receives_on)
+    grind (lists, is_there known.args.self.old.start known.args.self.old.streams.last known.args.stream known.args.self.old.streams.list, receives_on,
+      owes_the_same known.args.self.old.streams known.args.self.new.streams known.args.stream known.in-Some.field-0)
 
 pub connection-impl-Connection-take_request-returns : connection-impl-Connection-take_request-returns-goal
 connection-impl-Connection-take_request-returns known =
@@ -203,39 +219,69 @@ connection-put_fields-returns known =
 
 pub connection-impl-Connection-client-returns-clause-whole : connection-impl-Connection-client-returns-clause-whole-goal
 connection-impl-Connection-client-returns-clause-whole known =
-    after_preface connection-PREFACE known.with-connection.result.out _ refl
+    after_preface _ connection-PREFACE known.with-connection.result.out _ refl
       (grind only (known.joined-out.ensures.value, known.deref.ensures.value)) known.with-connection.ensures.whole
 
 pub connection-impl-Connection-with-returns-clause-whole : connection-impl-Connection-with-returns-clause-whole-goal
 connection-impl-Connection-with-returns-clause-whole known =
-    from_nothing known.borrow-put_control.new known.borrow-put_window_update.new
-      (subst (λ first. Works first known.borrow-put_control.new) known.new-out.ensures.value known.put_control.ensures.whole)
+    from_nothing _ known.borrow-put_control.new known.borrow-put_window_update.new
+      (subst (λ first. Grows first known.borrow-put_control.new) known.new-out.ensures.value known.put_control.ensures.whole)
       known.put_window_update.ensures.whole
 
 pub connection-impl-Connection-send_fields-returns-clause-whole : connection-impl-Connection-send_fields-returns-clause-whole-goal
 connection-impl-Connection-send_fields-returns-clause-whole known _ =
-    grind (lists, known.put_fields.ensures.whole, in_range known.args.self.old.streams.list known.args.self.old.streams.last known.args.stream)
+    by_one_at known.args.self.old known.args.self.new (fields_item known.args.stream known.args.fields.now known.args.ends) _ _
+        (known.put_fields.ensures.whole (grind (lists, in_range known.args.self.old.streams.list known.args.self.old.streams.last known.args.stream)))
+      (grind (lists)) (grind (lists)) (grind (lists))
+
+pub connection-impl-Connection-send_fields-returns-clause-right : connection-impl-Connection-send_fields-returns-clause-right-goal
+connection-impl-Connection-send_fields-returns-clause-right known _ =
+    grind (lists, kept_or_gone, stays_open, known.keep.ensures,
+      is_there known.args.self.old.start known.args.self.old.streams.last known.args.stream known.args.self.old.streams.list)
+
+-- Sums of sizes against what is left.
+leb_less : (a b c : ℕ) → a ≤ c → leb b (c - a) ≡ leb (a + b) c
+leb_less a b c less = grind (less)
+
+leb_more : (a b c : ℕ) → leb a c ≡ false → leb (a + b) c ≡ false
+leb_more a b c over = grind (over)
+
+pub hpack-table-fit-loop-field-preserved : hpack-table-fit-loop-field-preserved-goal
+unfolding all_sizes
+hpack-table-fit-loop-field-preserved known =
+    grind (lists, known.loop-field.invariant, leb_less (size_of known.in-Some.field-0.now) (all_sizes known.borrow-next.new) known.loop-field.room)
+
+pub hpack-table-fit-returns-then-not-fits : hpack-table-fit-returns-then-not-fits-goal
+unfolding all_sizes
+hpack-table-fit-returns-then-not-fits known =
+    grind (lists, known.loop-field.invariant, leb_more (size_of known.in-Some.field-0.now) (all_sizes known.borrow-next.new) known.loop-field.room)
+
+pub hpack-table-fit-returns : hpack-table-fit-returns-goal
+unfolding all_sizes
+hpack-table-fit-returns known = grind (lists, known.loop-field.invariant)
 
 pub connection-impl-Connection-send_data-returns-clause-whole : connection-impl-Connection-send_data-returns-clause-whole-goal
 connection-impl-Connection-send_data-returns-clause-whole known count is =
-    inr (adds_body known.args.stream (take count known.args.data.now) (known.args.ends && eqb count (length known.args.data.now)) _ _
-      (grind (in_range known.args.self.old.streams.list known.args.self.old.streams.last known.args.stream)) (grind (lists)) (grind (lists)))
+    inr (by_one known.args.self.old known.args.self.new _
+      (adds_body known.args.stream (take count known.args.data.now) (known.args.ends && eqb count (length known.args.data.now)) _ _
+        (grind (in_range known.args.self.old.streams.list known.args.self.old.streams.last known.args.stream)) (grind (lists)) (grind (lists)))
+      (grind (lists)))
 
 pub connection-put_window_update-returns-clause-whole : connection-put_window_update-returns-clause-whole-goal
 connection-put_window_update-returns-clause-whole known =
-    works 8 0 known.args.stream (word_bytes known.args.by) _ _ grind grind grind grind grind (grind (lists))
+    works 8 0 known.args.stream (word_bytes known.args.by) _ _ grind grind grind grind grind grind (grind (lists))
 
 pub connection-put_reset-returns-clause-whole : connection-put_reset-returns-clause-whole-goal
 connection-put_reset-returns-clause-whole known =
-    works 3 0 known.args.stream (word_bytes known.args.code) _ _ grind grind grind grind grind (grind (lists))
+    works 3 0 known.args.stream (word_bytes known.args.code) _ _ grind grind grind grind grind grind (grind (lists))
 
 pub connection-put_control-returns-clause-whole : connection-put_control-returns-clause-whole-goal
 connection-put_control-returns-clause-whole known =
-    works known.args.kind known.args.flags 0 known.args.payload.now _ _ grind grind grind grind grind (grind (lists))
+    works known.args.kind known.args.flags 0 known.args.payload.now _ _ grind grind grind grind grind grind (grind (lists))
 
-pub connection-put_goaway-returns-clause-whole : connection-put_goaway-returns-clause-whole-goal
-connection-put_goaway-returns-clause-whole known =
-    works 7 0 0 (word_bytes known.args.last ++ word_bytes known.args.code) _ _ grind grind grind grind grind (grind (lists))
+pub connection-impl-Connection-say_goodbye-returns-clause-whole : connection-impl-Connection-say_goodbye-returns-clause-whole-goal
+connection-impl-Connection-say_goodbye-returns-clause-whole known =
+    goodbye _ _ known.args.code _ _ grind (grind (lists))
 
 pub connection-put_fields-returns-clause-whole : connection-put_fields-returns-clause-whole-goal
 connection-put_fields-returns-clause-whole known real =
@@ -285,7 +331,7 @@ connection-impl-Connection-open-returns known =
     grind (lists, opens_sent known.args.self.old.streams known.args.self.new.streams known.stream.result
       (record {
         id = known.stream.result; phase = known.in_ok-phase.field-0; window = known.new.result; credit = known.new-2.result;
-        missing = None; part = known.if-is_head.part })
+        missing = None; part = known.if-is_head.part; owes = false })
       (Fields known.args.ends))
 
 pub connection-impl-Connection-consumed-returns-clause-waits : connection-impl-Connection-consumed-returns-clause-waits-goal

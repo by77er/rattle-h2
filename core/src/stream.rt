@@ -87,6 +87,8 @@ pub struct Stream {
     /// The bytes of the body that are still to come, if the message has a `content-length`.
     pub missing: Option<u64>,
     pub part: Part,
+    /// Whether this side still has to send its response.
+    pub owes: bool,
 }
 
 impl Stream {
@@ -94,7 +96,7 @@ impl Stream {
     fn count(&mut self, count: usize, ends: bool) -> bool
         ensures {
             (self.new.id ≡ self.old.id) × (self.new.phase ≡ self.old.phase) × (self.new.window ≡ self.old.window)
-            × (self.new.part ≡ self.old.part)
+            × (self.new.part ≡ self.old.part) × (self.new.owes ≡ self.old.owes)
         }
         ensures counts { result ≡ true → Counted count ends self.old.missing self.new.missing }
     {
@@ -112,7 +114,7 @@ impl Stream {
 
     /// A DATA frame from the peer. `whole` is its length with the padding.
     pub fn take_data(&mut self, whole: u32, count: usize, ends: bool) -> Result<(), Fault>
-        ensures { TookFrame (Content ends) result self.old self.new }
+        ensures { TookFrame (Content ends) result self.old self.new × (self.new.owes ≡ self.old.owes) }
         ensures part { result ≡ Ok tt → (self.old.part ≡ Body) × (self.new.part ≡ Body) }
         ensures counts { result ≡ Ok tt → Counted count ends self.old.missing self.new.missing }
     {
@@ -132,7 +134,7 @@ impl Stream {
     /// A response that comes before the real one. It can't be the last (8.1).
     pub fn take_interim(&mut self, ends: bool) -> Result<(), Fault>
         ensures { TookFrame (Fields false) result self.old self.new × (result ≡ Ok tt → ends ≡ false) }
-        ensures part { (self.new.part ≡ self.old.part) × (self.new.missing ≡ self.old.missing) }
+        ensures part { (self.new.owes ≡ self.old.owes) × (self.new.part ≡ self.old.part) × (self.new.missing ≡ self.old.missing) }
     {
         self.phase = phase::receive(self.phase, Act::Fields(false), self.id)?;
         if ends { Err(Fault::OfStream(self.id, PROTOCOL_ERROR)) } else { Ok(()) }
@@ -140,7 +142,7 @@ impl Stream {
 
     /// The response's first fields.
     pub fn take_response(&mut self, status: Status, ends: bool) -> Result<(), Fault>
-        ensures { TookFrame (Fields ends) result self.old self.new }
+        ensures { TookFrame (Fields ends) result self.old self.new × (self.new.owes ≡ self.old.owes) }
         ensures part { result ≡ Ok tt → self.new.part ≡ Body }
         ensures counts { result ≡ Ok tt → Counted 0 ends (length_due self.old.part status) self.new.missing }
     {
@@ -152,7 +154,7 @@ impl Stream {
 
     /// Trailers from the peer.
     pub fn take_trailers(&mut self, ends: bool) -> Result<(), Fault>
-        ensures { TookFrame (Fields ends) result self.old self.new × (result ≡ Ok tt → ends ≡ true) }
+        ensures { TookFrame (Fields ends) result self.old self.new × (self.new.owes ≡ self.old.owes) × (result ≡ Ok tt → ends ≡ true) }
         ensures part { result ≡ Ok tt → (self.old.part ≡ Body) × (self.new.part ≡ Body) }
         ensures counts { result ≡ Ok tt → Counted 0 true self.old.missing self.new.missing }
     {

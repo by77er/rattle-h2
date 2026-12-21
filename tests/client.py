@@ -176,14 +176,39 @@ def rapid_reset():
     """CVE-2023-44487: a client that keeps opening and resetting streams loses its connection."""
     client = Client()
     try:
-        for _ in range(3000):
-            client.core.reset_stream(client.request("/slow"))
+        for _ in range(6000):
+            client.core.reset_stream(client.request("/"))
             client.flush()
         while client.pump():
             pass
     except ConnectionError:
         client.over = client.over or "closed"
     assert client.over in (h2.errors.ErrorCodes.ENHANCE_YOUR_CALM, "closed"), client.over
+
+
+def rapid_reset_slow():
+    """The same on requests whose answers take a second. Once the server has no room for more of them it refuses those that
+    come, and a refused request does no work and costs nothing. So a short burst may pass, but one that goes on doesn't."""
+    client = Client()
+    began = time.time()
+    try:
+        while client.over is None and time.time() < began + 60:
+            for _ in range(100):
+                client.core.reset_stream(client.request("/slow"))
+            client.flush()
+            client.socket.settimeout(0.01)
+            try:
+                if not client.pump():
+                    break
+            except TimeoutError:
+                pass
+            client.socket.settimeout(20)
+        while client.pump():
+            pass
+    except (ConnectionError, h2.exceptions.ProtocolError):
+        client.over = client.over or "closed"
+    assert client.over in (h2.errors.ErrorCodes.ENHANCE_YOUR_CALM, "closed"), client.over
+    print(f"   it ended after {time.time() - began:.1f} s")
 
 
 def slow_leavers():
@@ -200,11 +225,11 @@ def slow_leavers():
 
 
 def leaving_costs_come_back():
-    """A crowd may leave at once, and after some time another one."""
+    """A crowd may leave at once, and after some time another one. Together they are more than may leave at once."""
     client = Client()
     stays = client.request("/echo", "POST", ends=False)
     for wait in (12, 0):
-        for _ in range(800 if wait else 500):
+        for _ in range(1500):
             client.core.reset_stream(client.request("/slow"))
         client.flush()
         time.sleep(wait)
@@ -236,7 +261,8 @@ def crowd():
 def headers(stream, fields, flags=("END_HEADERS",)):
     """A frame that the library wouldn't send."""
     frame = hyperframe.frame.HeadersFrame(stream, hpack.Encoder().encode([(hpack.NeverIndexedHeaderTuple(*one)) for one in fields]))
-    frame.flags.update(flags)
+    for flag in flags:
+        frame.flags.add(flag)
     return frame.serialize()
 
 
@@ -258,6 +284,7 @@ def last_never_rises():
     """What a GOAWAY says about the last stream isn't more than an earlier one said (RFC 9113, 6.8)."""
     client = Client()
     lasts = []
+    client.request("/slow")  # The connection goes on until this is answered.
     first = client.request("/leave")
     late = headers(first + 2, [(":method", "GET"), (":scheme", "http"), (":authority", "a"), (":path", "/")], ("END_HEADERS", "END_STREAM"))
     data = b""
@@ -312,15 +339,19 @@ def bomb():
     client = Client()
     fields = hpack.Encoder().encode([(":method", "GET"), (":scheme", "http"), (":authority", "a"), (":path", "/"), ("x-a", "y" * 3900)])
     frame = hyperframe.frame.HeadersFrame(1, fields + b"\xbe" * 12_000)
-    frame.flags.update(("END_HEADERS", "END_STREAM"))
-    client.socket.sendall(frame.serialize())
-    while client.over is None and client.pump():
-        pass
+    for flag in ("END_HEADERS", "END_STREAM"):
+        frame.flags.add(flag)
+    try:
+        client.socket.sendall(frame.serialize())
+        while client.over is None and client.pump():
+            pass
+    except ConnectionError:
+        client.over = client.over or "closed"
     assert client.over in (h2.errors.ErrorCodes.ENHANCE_YOUR_CALM, "closed"), client.over
 
 
 CHECKS = [
-    hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset, slow_leavers,
+    hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset, rapid_reset_slow, slow_leavers,
     leaving_costs_come_back, crowd, late_trailers, last_never_rises, wrong_response, large_fields, bomb,
 ]
 

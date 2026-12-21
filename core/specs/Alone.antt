@@ -1,0 +1,48 @@
+-- One bad message harms one stream: whatever the fields of a request are, only the request itself can suffer.
+from Rattle.h2_core.specs.Arrivals use begun, completed, decoded
+from Rattle.h2_core.specs.Connections use SameWindow, held
+from Rattle.h2_core.specs.Frames use read_frame, read_head
+from Rattle.h2_core.specs.Streams use OnlyAt, at
+from Rattle.h2_core.types use
+    Continuation, Headers, Nothing, OfConnection, OfStream, Request, connection-Connection as Connection, connection-Event as Event,
+    connection-Pending as Pending, fault-Fault as Fault, frame-Frame as Frame, hpack-table-Field as Field
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from native.List use drop, length, take
+from std.Bool use Bool, false, true
+from std.List use List
+
+-- A header block starts when there is none, and only its own CONTINUATION frames come after its start (6.10).
+abbrev pub InOrder : Option Pending → Frame → Type 0
+InOrder None (Headers _ _ _ _) = ⊤
+InOrder (Some it) (Continuation id _ _) = id ≡ it.stream
+InOrder _ _ = ⊥
+
+abbrev pub parts_so_far : Option Pending → ℕ
+parts_so_far (Some it) = it.parts
+parts_so_far None = 0
+
+-- This frame ends the header block of a new request, on a connection that goes on. The block isn't endless: at most
+-- 64 frames, 256 KiB, and 256 KiB of fields. What the fields are doesn't matter, and there may be more than a request can have.
+abbrev pub EndsBlock : Connection → Frame → (id : ℕ) → (ends : Bool) → (bytes : List ℕ) → Type 0
+EndsBlock old frame id ends bytes =
+    InOrder old.pending frame × (completed (begun old.pending) frame ≡ Some (id, ends, bytes))
+    × (parts_so_far old.pending < 64) × (length bytes ≤ 262144) × (decoded old bytes ≡ None → ⊥)
+    × (old.settled ≡ true) × (old.is_client ≡ false) × (id % 2 ≡ 1) × (old.streams.last < id)
+
+abbrev pub Begins : (id : ℕ) → Event → Type 0
+Begins id event = (event ≡ Nothing) ⊎ ((fields : List Field) × (ends : Bool) × (event ≡ Request id fields ends))
+
+abbrev pub BeginsOr : (id : ℕ) → Result Event Fault → (new : Connection) → Type 0
+BeginsOr id (Ok event) new = Begins id event
+BeginsOr id (Err (OfStream its _)) new = (its ≡ id) × (at new.streams.list id ≡ None)
+BeginsOr id (Err (OfConnection _)) new = ⊥
+
+-- After such a frame the connection goes on, every other stream is as it was, and as much may be sent as before. The step
+-- gives the request, or nothing if the server has refused it.
+abbrev pub HarmsOne : (input : List ℕ) → Event → (old new : Connection) → Type 0
+HarmsOne input event old new =
+    (frame : Frame) (id : ℕ) (ends : Bool) (bytes : List ℕ)
+    → read_frame (read_head input) (take (read_head input).length (drop 9 input)) ≡ Ok frame
+    → (read_head input).length ≤ 16384 → EndsBlock old frame id ends bytes → 0 < old.patience.left
+    → (new.failed ≡ None) × Begins id event × OnlyAt id old.streams new.streams × SameWindow old new
+      × (held new.credit ≡ held old.credit)

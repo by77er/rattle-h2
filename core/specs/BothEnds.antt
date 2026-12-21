@@ -5,7 +5,7 @@ from Rattle.h2_core.specs.Items use Adds, Carries, Item, Works, WrittenAs, body_
 from Rattle.h2_core.types use
     Bytes, Interim, Request, Response, Trailers, connection-Connection as Connection, connection-Event as Event
 from RattleGenerated.Prelude use None, ℕ, ◌<◌, ◌≡◌, ◌⊎◌, ⊤
-from native.List use drop
+from native.List use drop, length
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 
@@ -73,9 +73,9 @@ pub data Did : Type 0 where
 
 -- What the contracts say of the output.
 abbrev pub Does : Did → (old new : Connection) → Type 0
-Does (sent item) old new = Adds item old.out new.out
-Does worked old new = Works old.out new.out
-Does (gave bytes) old new = (bytes ≡ old.out) × (new.out ≡ [])
+Does (sent item) old new = Adds item old new
+Does worked old new = Works old new
+Does (gave bytes) old new = (bytes ≡ old.out) × (new.out ≡ []) × (new.said ≡ old.said)
 
 unfoldable pub Life : List Did → (old new : Connection) → Type 0
 Life [] old new = new ≡ old
@@ -96,5 +96,12 @@ wire (_ ∷ later) = wire later
 -- and a server is ready once it has read that.
 abbrev pub ArrivesAsSent : Type 0
 ArrivesAsSent = (life : List Did) (events : List Event) (front first bytes : List ℕ) (from_ to old new : Connection)
-    → from_.out ≡ front ++ first → Carries [] first → Life life from_ to → wire life ≡ front ++ bytes
+    → from_.out ≡ front ++ first → Carries from_.said [] first → Life life from_ to → wire life ≡ front ++ bytes
     → IsReady old → Run events bytes old new → Within (sends life) (messages events)
+
+-- All that an end has given out in its life, but for its preface, and what still waits, is whole frames, and no GOAWAY
+-- frame among them has a higher number than the one before it (6.8).
+abbrev pub GoodbyesNeverRise : Type 0
+GoodbyesNeverRise = (life : List Did) (front first : List ℕ) (old new : Connection)
+    → old.out ≡ front ++ first → Carries old.said [] first → Life life old new
+    → Carries new.said (sends life) (drop (length front) (wire life ++ new.out))

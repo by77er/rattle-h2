@@ -1,11 +1,13 @@
 -- The whole life of a connection, as everything that was done with it.
-from Rattle.h2_core.specs.Connections use Opened, Sent, SentData, SameSide, SameWindow, Took, energy
+from Rattle.h2_core.specs.Connections use Fresh, Opened, Rests, SaysWell, Sent, SentData, SameSide, SameWindow, Took
+from Rattle.h2_core.specs.Messages use all_plain, response_of
+from Rattle.h2_core.specs.Patience use Passed, newer
 from Rattle.h2_core.specs.Phases use Receives, Sends
-from Rattle.h2_core.specs.Streams use AllLive, Between, at, missing_in, phase_in, waits_in
+from Rattle.h2_core.specs.Streams use AllLive, Between, at, missing_in, owes_in, phase_in, waits_in
 from Rattle.h2_core.types use
     Abort, Bytes, Closed, Fields, Gone, Idle, Request, Response, Room, Trailers, connection-Connection as Connection, connection-Event as Event,
-    phase-Act as Act, phase-Phase as Phase
-from RattleGenerated.Prelude use None, Some, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+    hpack-table-Field as Field, message-Status as Status, phase-Act as Act, phase-Phase as Phase
+from RattleGenerated.Prelude use None, Some, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
 from native.Bool use eqb
 from native.List use length
 from std.Bool use Bool, cond, false, true
@@ -19,10 +21,10 @@ pub data Done : Type 0 where
   -- `open`, by which a client sends a request.
   opened : (id : ℕ) → (ends : Bool) → Done
   -- `send_fields` and `reset`.
-  sent_fields : (id : ℕ) → (ends : Bool) → Done
+  sent_fields : (id : ℕ) → List Field → (ends : Bool) → Done
   sent_reset : (id : ℕ) → Done
-  -- `forgive`.
-  forgave : ℕ → Done
+  -- `pass`, at this time.
+  passed : ℕ → Done
   -- `consumed`, `take_output` and `leave`, and a call that did nothing.
   other : Done
 
@@ -30,16 +32,18 @@ pub data Done : Type 0 where
 abbrev pub Does : Done → (old new : Connection) → Type 0
 Does (took event) old new = Took 64 event old new
 Does (sent_data id count bytes ends) old new = SentData id count bytes ends old new
-Does (sent_fields id ends) old new = Sent id (Fields ends) old new × (new.window ≡ old.window)
-Does (sent_reset id) old new = Sent id Abort old new × (new.window ≡ old.window)
+Does (sent_fields id fields ends) old new =
+    Sent id (Fields ends) old new × (new.window ≡ old.window) × SaysWell id fields ends old new
+Does (sent_reset id) old new = Sent id Abort old new × (new.window ≡ old.window) × (at new.streams.list id ≡ None)
 Does (opened id ends) old new = Opened id ends old new
-Does (forgave count) old new =
-    (new.streams ≡ old.streams) × SameSide old new × (new.window ≡ old.window) × (energy new ≤ energy old + count)
+Does (passed now) old new =
+    (new.streams ≡ old.streams) × SameSide old new × (new.window ≡ old.window) × Passed now old.patience new.patience
 Does other old new =
     ((id : ℕ) → phase_in new.streams id ≡ phase_in old.streams id) × (new.streams.last ≡ old.streams.last)
     × ((id : ℕ) → waits_in new.streams id ≡ waits_in old.streams id)
     × ((id : ℕ) → missing_in new.streams id ≡ missing_in old.streams id) × SameSide old new
-    × ((id : ℕ) → at old.streams.list id ≡ None → at new.streams.list id ≡ None) × (new.window ≡ old.window) × (energy new ≤ energy old)
+    × ((id : ℕ) → at old.streams.list id ≡ None → at new.streams.list id ≡ None)
+    × ((id : ℕ) → owes_in new.streams id ≡ owes_in old.streams id) × (new.window ≡ old.window) × Rests old new
 
 -- What holds of every connection between two calls.
 abbrev pub Sound : Connection → Type 0
@@ -51,7 +55,7 @@ Life (done ∷ later) old new = (next : Connection) × Does done old next × Sou
 
 abbrev pub Begins : Connection → Type 0
 Begins it =
-    (it.streams.list ≡ []) × (it.streams.last ≡ 0) × (it.window.above ≡ 0) × (it.window.below ≡ 0) × (it.patience ≡ 200)
+    (it.streams.list ≡ []) × (it.streams.last ≡ 0) × (it.window.above ≡ 0) × (it.window.below ≡ 0) × Fresh it
 
 -- ---- What was counted
 
@@ -75,10 +79,6 @@ requests _ = 0
 abbrev pub early_ends : Done → ℕ
 early_ends (took (Gone _ _)) = 1
 early_ends _ = 0
-
-abbrev pub forgiven : Done → ℕ
-forgiven (forgave count) = count
-forgiven _ = 0
 
 abbrev pub openings : Done → ℕ
 openings (opened _ _) = 1
@@ -110,9 +110,9 @@ Rising above [] = Unit {0}
 Rising above (opened id _ ∷ later) = (above < id) × (id % 2 ≡ 1) × Rising id later
 Rising above (took _ ∷ later) = Rising above later
 Rising above (sent_data _ _ _ _ ∷ later) = Rising above later
-Rising above (sent_fields _ _ ∷ later) = Rising above later
+Rising above (sent_fields _ _ _ ∷ later) = Rising above later
 Rising above (sent_reset _ ∷ later) = Rising above later
-Rising above (forgave _ ∷ later) = Rising above later
+Rising above (passed _ ∷ later) = Rising above later
 Rising above (other ∷ later) = Rising above later
 
 -- One step along the RFC's diagram. A client that begins a stream closes the idle ones below it (5.1.1).
@@ -136,11 +136,41 @@ abbrev pub NeverSendsTooMuch : Type 0
 NeverSendsTooMuch = (old new : Connection) (life : List Done) → Begins old → Life life old new
     → all bytes_sent life ≤ 65535 + all bytes_granted life
 
--- Of a server: a client that opens streams and resets them can do it 200 times, and once more for each request that it lets finish
--- and each that the program forgives.
+-- The latest time that the connection has heard of.
+unfoldable pub latest : (start : ℕ) → List Done → ℕ
+latest start [] = start
+latest start (passed now ∷ after) = latest (newer start now) after
+latest start (_ ∷ after) = latest start after
+
+-- Of a server: a client that opens streams and resets them can do it as often as there are points at the start (2000
+-- unless the program changes it), once more for each request that it lets finish, and once more in each `every` (10)
+-- milliseconds.
 abbrev pub EndsEarlyBounded : Type 0
 EndsEarlyBounded = (old new : Connection) (life : List Done) → Begins old → old.is_client ≡ false → Life life old new
-    → 2 * all early_ends life ≤ 200 + all requests life + all forgiven life
+    → old.patience.every * (2 * all early_ends life)
+      ≤ old.patience.every * (old.patience.most + all requests life) + latest 0 life
+
+-- ---- What a server sends for a request
+
+-- First any number of interim responses, then one response, then parts of its body, and at last perhaps trailers. All of
+-- them are what the RFC allows, and `due` is whether the response is still to come.
+abbrev pub Allows : (due : Bool) → List Field → (ends : Bool) → (still_due : Bool) → Type 0
+Allows true fields ends still_due =
+    (status : Status) × (response_of fields ≡ Some status) × (still_due ≡ status.is_interim)
+    × (status.is_interim ≡ true → ends ≡ false)
+Allows false fields ends still_due = (all_plain fields ≡ true) × (ends ≡ true) × (still_due ≡ false)
+
+unfoldable pub Speaks : (id : ℕ) → (due : Bool) → List Done → Type 0
+Speaks id due [] = ⊤
+Speaks id due (sent_fields its fields ends ∷ after) =
+    cond (eqb id its) ((still_due : Bool) × Allows due fields ends still_due × Speaks id still_due after) (Speaks id due after)
+Speaks id due (sent_data its _ _ _ ∷ after) = (its ≡ id → due ≡ false) × Speaks id due after
+Speaks id due (_ ∷ after) = Speaks id due after
+
+-- Whatever the program asks for, that is all that goes out. What else it asks for is refused.
+abbrev pub SpeaksWell : Type 0
+SpeaksWell = (old next new : Connection) (id : ℕ) (fields : List Field) (ends : Bool) (life : List Done)
+    → Does (took (Request id fields ends)) old next → Life life next new → Speaks id true life
 
 -- Every stream that there could be only goes along the RFC's diagram.
 abbrev pub FollowsTheDiagram : Type 0

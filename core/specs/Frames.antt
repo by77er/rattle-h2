@@ -155,3 +155,6 @@ FramesComeBack = (id : ℕ) (ends : Bool) (payload : List ℕ) → (id ≡ 0 →
 
 abbrev pub WordsComeBack : Type 0
 WordsComeBack = (n : ℕ) → n < 4294967296 → first_word (word_bytes n) ≡ n
+
+abbrev pub framed : (kind flags id : ℕ) → List ℕ → List ℕ
+framed kind flags id payload = head_bytes (head_of kind flags id payload) ++ payload

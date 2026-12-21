@@ -5,7 +5,7 @@ from Rattle.h2_core.crate.needs {𝓁} use
     streams-impl-Streams-add-returns-goal, streams-impl-Streams-all_fit-loop-one-preserved-goal,
     streams-impl-Streams-all_fit-returns-goal, streams-impl-Streams-get-in_bounds-value-goal,
     streams-impl-Streams-cut-returns-goal, streams-impl-Streams-get-returns-goal, streams-impl-Streams-new-invariant_of-result-goal,
-    streams-impl-Streams-pass-invariant_of-self-goal, streams-impl-Streams-place-loop-place-preserved-goal,
+    streams-impl-Streams-pass-invariant_of-self-goal, streams-impl-Streams-pass-returns-clause-none-goal, streams-impl-Streams-place-loop-place-preserved-goal,
     streams-impl-Streams-place-returns-goal, streams-impl-Streams-put-remove_at-requires-goal,
     streams-impl-Streams-remove-remove_at-requires-goal, streams-impl-Streams-remove_at-invariant_of-self-goal,
     streams-impl-Streams-remove_at-returns-clause-fit-goal, streams-impl-Streams-remove_at-returns-goal,
@@ -70,6 +70,10 @@ streams-impl-Streams-put-remove_at-requires known = grind (in_list known.args.se
 
 pub streams-impl-Streams-remove-remove_at-requires : streams-impl-Streams-remove-remove_at-requires-goal
 streams-impl-Streams-remove-remove_at-requires known = grind (in_list known.args.self.old.list known.in-Some.field-0)
+
+pub streams-impl-Streams-pass-returns-clause-none : streams-impl-Streams-pass-returns-clause-none-goal
+streams-impl-Streams-pass-returns-clause-none known =
+    λ less. grind (none_above 0 known.args.self.old.last known.args.self.old.list known.args.id, less)
 
 pub streams-impl-Streams-pass-invariant_of-self : streams-impl-Streams-pass-invariant_of-self-goal
 streams-impl-Streams-pass-invariant_of-self known =

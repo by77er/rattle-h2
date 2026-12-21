@@ -1,0 +1,70 @@
+-- When points are taken and given back, and what that means for a whole life of a connection.
+from Rattle.h2_core.types use connection-Connection as Connection, patience-Patience as Patience
+from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from std.Bool use Bool, false
+from std.List use List, [], ◌++◌, ◌∷◌
+
+abbrev pub SameRate : (old new : Patience) → Type 0
+SameRate old new = (new.most ≡ old.most) × (new.every ≡ old.every) × (new.since ≡ old.since)
+
+abbrev pub newer : ℕ → ℕ → ℕ
+newer a b = a + (b - a)
+
+-- One point has come back for every so many milliseconds up to `new.since`, which isn't after now, and less than one point
+-- before it. Only if there were as many as there can be, some haven't.
+abbrev pub Passed : (now : ℕ) → (old new : Patience) → Type 0
+Passed now old new =
+    (new.most ≡ old.most) × (new.every ≡ old.every) × (old.since ≤ new.since) × (new.since ≤ newer old.since now)
+    × (now < new.since + new.every) × (old.left ≤ new.left)
+    × (new.every * new.left + old.since ≤ new.every * old.left + new.since)
+    × ((new.left ≡ new.most) ⊎ (new.every * new.left + old.since ≡ new.every * old.left + new.since))
+
+-- Nothing was taken.
+abbrev pub Calm : (old new : Connection) → Type 0
+Calm old new = SameRate old.patience new.patience × (old.patience.left ≤ new.patience.left) × (new.tired ≡ old.tired)
+
+-- One point was taken, or there was none, and then the connection has ended.
+abbrev pub Charged : (old new : Connection) → Type 0
+Charged old new =
+    SameRate old.patience new.patience × (old.patience.left ≤ new.patience.left + 1)
+    × ((new.tired ≡ old.tired) ⊎ (old.patience.left ≡ 0))
+
+-- ---- A whole life
+
+pub data Moment : Type 0 where
+  -- A step that took a point: a stream ended early. See `Costs`.
+  charge : Moment
+  -- `pass`, at this time.
+  time : ℕ → Moment
+  -- Anything else.
+  calm : Moment
+
+abbrev pub Does : Moment → (old new : Connection) → Type 0
+Does charge old new = Charged old new
+Does (time now) old new = Passed now old.patience new.patience × (new.tired ≡ old.tired)
+Does calm old new = Calm old new
+
+unfoldable pub Life : List Moment → (old new : Connection) → Type 0
+Life [] old new = new ≡ old
+Life (moment ∷ after) old new = (next : Connection) × Does moment old next × Life after next new
+
+unfoldable pub charges : List Moment → ℕ
+charges [] = 0
+charges (charge ∷ after) = 1 + charges after
+charges (_ ∷ after) = charges after
+
+-- The latest time so far.
+unfoldable pub clock : (start : ℕ) → List Moment → ℕ
+clock start [] = start
+clock start (time now ∷ after) = clock (newer start now) after
+clock start (_ ∷ after) = clock start after
+
+-- A connection never ends for streams that ended early, however many there are in all, if between any two moments of its
+-- life there aren't more of them than the points at the start and those that come back in that time.
+abbrev pub SlowIsFree : Type 0
+SlowIsFree = (old new : Connection) (life : List Moment)
+    → 0 < old.patience.every → old.patience.left ≡ old.patience.most → old.patience.since ≡ 0 → old.tired ≡ false → Life life old new
+    → ((before during after : List Moment) → life ≡ before ++ during ++ after
+      → old.patience.every * charges during + clock 0 before
+        ≤ old.patience.every * old.patience.most + clock (clock 0 before) during)
+    → new.tired ≡ false

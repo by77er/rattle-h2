@@ -1,14 +1,17 @@
 //! One connection of a server.
 
+use crate::clock::{Clock, Since};
 use crate::lock::Lock;
 use crate::mailbox::{State, Step};
 use crate::request::{self, Body, Request, Response, with};
 use crate::transport::Transport;
 use h2_core::fault::{CANCEL, NO_ERROR};
+use h2_core::patience::Patience;
 use std::future::poll_fn;
 use std::io;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::boxed::Box;
 use std::vec::Vec;
 
 /// How a connection ended, if not by the client's wish.
@@ -25,6 +28,7 @@ const CHUNK: usize = 16_384;
 /// One connection.
 pub struct Server<T: Transport + Drop> {
     transport: T,
+    clock: Box<dyn Clock + Drop + Send>,
     state: Arc<Lock<State>>,
     input: Vec<u8>,
     /// How much of `input` has been taken.
@@ -36,7 +40,7 @@ pub struct Server<T: Transport + Drop> {
     ghost within: { (used ≤ length input) × (written ≤ length output) },
 }
 
-/// Lets others end a connection in good order, and tells it that time has passed.
+/// Lets others end a connection in good order.
 #[derive(Clone, Drop)]
 pub struct Control {
     state: Arc<Lock<State>>,
@@ -49,22 +53,31 @@ impl Control {
     pub fn leave(&self) {
         with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.leave(wakers) });
     }
-
-    /// Lets this many more requests be given up early. A client that gives up more than 200 loses its connection, so a
-    /// server for long connections calls this from time to time.
-    #[partial]
-    #[unconfined]
-    pub fn forgive(&self, count: u32) {
-        with(&self.state, |state, _| total_if { ⊤ } panics_only_if { ⊥ } { state.forgive(count) });
-    }
 }
 
 impl<T: Transport + Drop> Server<T> {
     /// A server for a client that has just connected.
+    #[partial]
+    #[unconfined]
     pub fn new(transport: T) -> Server<T> {
+        Server::with_patience(transport, Patience::usual())
+    }
+
+    /// The same with other limits for requests that the client gives up.
+    #[partial]
+    #[unconfined]
+    pub fn with_patience(transport: T, patience: Patience) -> Server<T> {
+        Server::with_clock(transport, patience, Since::now())
+    }
+
+    /// The same with the time from this clock.
+    #[partial]
+    #[unconfined]
+    pub fn with_clock<C: Clock + Drop + Send + 'static>(transport: T, patience: Patience, clock: C) -> Server<T> {
         Server {
             transport,
-            state: Arc::new(Lock::new(State::new())),
+            clock: Box::new(clock),
+            state: Arc::new(Lock::new(State::new(patience))),
             input: Vec::new(),
             used: 0,
             output: Vec::new(),
@@ -109,9 +122,13 @@ impl<T: Transport + Drop> Server<T> {
                 self.over = Some(NO_ERROR);
                 continue;
             }
+            let now = self.clock.millis();
             let state = &self.state;
             let input = &self.input[self.used..];
-            let (used, step) = with(state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.step(input, wakers) });
+            let (used, step) = with(state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } {
+                state.pass(now);
+                state.step(input, wakers)
+            });
             self.used += used;
             match step {
                 Step::Again => {}

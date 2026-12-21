@@ -42,7 +42,7 @@ fields_of (Ok (fields, _, _)) = Some fields
 fields_of (Err _) = None
 
 abbrev pub decoded : Connection → List ℕ → Option (List Field)
-decoded it bytes = fields_of (block (length bytes) [] it.table.fields it.table.limit 65536 bytes)
+decoded it bytes = fields_of (block (length bytes) [] it.table.fields it.table.limit 262144 bytes)
 
 abbrev pub IsBlock : Connection → Option Block → (id : ℕ) → List Field → (ends : Bool) → Type 0
 IsBlock it (Some (stream, last, bytes)) id fields ends = (id ≡ stream) × (ends ≡ last) × (decoded it bytes ≡ Some fields)

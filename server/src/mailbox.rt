@@ -14,6 +14,7 @@ use crate::wakers::Wakers;
 use h2_core::connection::{Connection, Event};
 use h2_core::fault::{CANCEL, INTERNAL_ERROR, NO_ERROR, REFUSED_STREAM};
 use h2_core::hpack::table::Field;
+use h2_core::patience::Patience;
 use std::cell::HasKey;
 use std::task::Waker;
 use std::vec::Vec;
@@ -86,8 +87,8 @@ fn wake_all(one: &mut Mailbox, wakers: &mut Wakers)
 impl State {
     #[total]
     #[never_panics]
-    pub(crate) fn new() -> State {
-        State { core: Connection::new(), boxes: Boxes::new(), driver: None }
+    pub(crate) fn new(patience: Patience) -> State {
+        State { core: Connection::new().with_patience(patience), boxes: Boxes::new(), driver: None }
     }
 
     // ---- For the task that drives the connection
@@ -242,8 +243,8 @@ impl State {
 
     #[total]
     #[never_panics]
-    pub(crate) fn forgive(&mut self, count: u32) {
-        self.core.forgive(count);
+    pub(crate) fn pass(&mut self, now: u64) {
+        self.core.pass(now);
     }
 
     /// Whether the connection has said that it takes no more requests, and those it had are answered.
@@ -325,6 +326,9 @@ impl State {
         ensures boxes { (other : ℕ) → box_at self.new.boxes.list other ≡ box_at self.old.boxes.list other }
     {
         if !self.core.send_fields(stream, fields, ends) {
+            if self.core.is_open(stream) {
+                return Sent::Refused(INTERNAL_ERROR);
+            }
             return Sent::Refused(self.reset_code(stream));
         }
         wakers.take(&mut self.driver);

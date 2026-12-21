@@ -133,6 +133,7 @@ impl Streams {
     pub fn pass(&mut self, id: u32)
         requires { self.old.last ≤ id }
         ensures { (self.new.last ≡ id) × (self.new.list ≡ self.old.list) }
+        ensures none { self.old.last < id → at self.new.list id ≡ None }
     {
         self.last = id;
     }

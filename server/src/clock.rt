@@ -1,0 +1,33 @@
+//! Where a connection learns the time.
+//!
+//! The time only matters for requests that clients give up: the patience for those comes back with it.
+
+use std::time::Instant;
+
+/// Gives how many milliseconds have passed since some time that never changes. It never goes back.
+pub trait Clock {
+    fn millis(&self) -> u64;
+}
+
+/// The time on this computer, counted from when it was made.
+#[derive(Clone, Copy, Drop)]
+pub struct Since {
+    begun: Instant,
+}
+
+impl Since {
+    #[partial]
+    #[unconfined]
+    pub fn now() -> Since {
+        Since { begun: Instant::now() }
+    }
+}
+
+impl Clock for Since {
+    #[partial]
+    #[unconfined]
+    fn millis(&self) -> u64 {
+        let millis = self.begun.elapsed().as_millis();
+        if millis > u64::MAX as u128 { u64::MAX } else { millis as u64 }
+    }
+}

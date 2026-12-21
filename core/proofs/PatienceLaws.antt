@@ -1,0 +1,113 @@
+-- Points that come back with time.
+from Rattle.h2_core.specs.Patience use
+    Calm, Charged, Does, Life, Moment, Passed, SameRate, SlowIsFree, calm, charge, charges, clock, newer, time
+from Rattle.h2_core.types use connection-Connection as Connection
+from RattleGenerated.Prelude use inl, inr, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from std.Bool use false
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use refl, subst, sym
+
+charges_both : (front back : List Moment) → charges (front ++ back) ≡ charges front + charges back
+unfolding charges
+charges_both [] back = grind
+charges_both (charge ∷ front) back = grind (charges_both front back)
+charges_both (time now ∷ front) back = grind (charges_both front back)
+charges_both (calm ∷ front) back = grind (charges_both front back)
+
+clock_both : (start : ℕ) (front back : List Moment) → clock start (front ++ back) ≡ clock (clock start front) back
+unfolding clock
+clock_both start [] back = grind
+clock_both start (charge ∷ front) back = grind (clock_both start front back)
+clock_both start (time now ∷ front) back = grind (clock_both (newer start now) front back)
+clock_both start (calm ∷ front) back = grind (clock_both start front back)
+
+-- Since some moment when there were as many points as there can be, each has gone for a charge, but for those that time has
+-- given back.
+abbrev Fair : (every most : ℕ) → List Moment → Connection → Type 0
+Fair every most so_far it =
+    (it.patience.every ≡ every) × (it.patience.most ≡ most) × (it.tired ≡ false)
+    × (it.patience.since ≤ clock 0 so_far) × (clock 0 so_far < it.patience.since + every)
+    × ((before during : List Moment) × (so_far ≡ before ++ during)
+      × (every * most + it.patience.since ≤ every * it.patience.left + every * charges during + clock 0 before))
+
+-- What the claim asks of the whole life.
+abbrev Slow : (every most : ℕ) → List Moment → Type 0
+Slow every most life =
+    (before during after : List Moment) → life ≡ before ++ during ++ after
+    → every * charges during + clock 0 before ≤ every * most + clock (clock 0 before) during
+
+more_left : (every a b c : ℕ) → a ≤ b + c → every * a ≤ every * b + every * c
+more_left every a b c less = grind (less)
+
+one_calm : (every most : ℕ) (so_far : List Moment) (old new : Connection) → Fair every most so_far old → Calm old new
+    → Fair every most (so_far ++ [ calm ]) new
+unfolding charges clock
+one_calm every most so_far old new (rate, limit, awake, low, high, (before, during, are, fair)) (same, more, tired) =
+    let at_ : clock 0 (so_far ++ [ calm ]) ≡ clock 0 so_far = grind (clock_both 0 so_far [ calm ]) in
+    let count : charges (during ++ [ calm ]) ≡ charges during = grind (charges_both during [ calm ]) in
+    ( grind only (rate, same), grind only (limit, same), grind only (awake, tired), grind only (at_, low, same)
+    , grind only (at_, high, same)
+    , ( before, during ++ [ calm ], grind only (are, append_assoc)
+      , grind only (fair, count, same, more_left every old.patience.left new.patience.left 0 (grind only more)) ) )
+
+one_charge : (every most : ℕ) (so_far after : List Moment) (old new : Connection) → Fair every most so_far old → Charged old new
+    → Slow every most (so_far ++ charge ∷ after) → Fair every most (so_far ++ [ charge ]) new
+unfolding charges clock
+one_charge every most so_far after old new (rate, limit, awake, low, high, (before, during, are, fair)) (same, less, tired) slow =
+    let at_ : clock 0 (so_far ++ [ charge ]) ≡ clock 0 so_far = grind (clock_both 0 so_far [ charge ]) in
+    let count : charges (during ++ [ charge ]) ≡ charges during + 1 = grind (charges_both during [ charge ]) in
+    let given = slow before (during ++ [ charge ]) after (grind only (are, append_assoc)) in
+    let then_ : clock (clock 0 before) (during ++ [ charge ]) ≡ clock 0 so_far =
+        grind (clock_both (clock 0 before) during [ charge ], clock_both 0 before during, are) in
+    let stays : new.tired ≡ false = by_what tired given then_ count in
+    ( grind only (rate, same), grind only (limit, same), stays, grind only (at_, low, same)
+    , grind only (at_, high, same)
+    , ( before, during ++ [ charge ], grind only (are, append_assoc)
+      , grind (fair, count, same, more_left every old.patience.left new.patience.left 1 less) ) )
+  where
+    by_what : (new.tired ≡ old.tired) ⊎ (old.patience.left ≡ 0)
+        → every * charges (during ++ [ charge ]) + clock 0 before ≤ every * most + clock (clock 0 before) (during ++ [ charge ])
+        → clock (clock 0 before) (during ++ [ charge ]) ≡ clock 0 so_far
+        → charges (during ++ [ charge ]) ≡ charges during + 1 → new.tired ≡ false
+    by_what (inl same_) given then_ count = grind only (same_, awake)
+    by_what (inr none) given then_ count = absurd (grind (none, given, then_, count, fair, high))
+
+one_time : (every most now : ℕ) (so_far : List Moment) (old new : Connection) → Fair every most so_far old
+    → Passed now old.patience new.patience → new.tired ≡ old.tired → Fair every most (so_far ++ [ time now ]) new
+unfolding charges clock
+one_time every most now so_far old new (rate, limit, awake, low, high, (before, during, are, fair))
+  (most_, every_, later_, until, inside, more, at_most, full) tired =
+    let at_ : clock 0 (so_far ++ [ time now ]) ≡ newer (clock 0 so_far) now = grind (clock_both 0 so_far [ time now ]) in
+    let below : new.patience.since ≤ clock 0 (so_far ++ [ time now ]) = grind only (at_, until, low) in
+    ( grind only (rate, every_), grind only (limit, most_), grind only (awake, tired), below
+    , grind only (at_, inside, high, later_, every_, rate), by_what full below )
+  where
+    by_what : (new.patience.left ≡ new.patience.most)
+          ⊎ (new.patience.every * new.patience.left + old.patience.since ≡ new.patience.every * old.patience.left + new.patience.since)
+        → new.patience.since ≤ clock 0 (so_far ++ [ time now ])
+        → (before_ during_ : List Moment) × (so_far ++ [ time now ] ≡ before_ ++ during_)
+          × (every * most + new.patience.since ≤ every * new.patience.left + every * charges during_ + clock 0 before_)
+    by_what (inl all) below = (so_far ++ [ time now ], [], grind only (append-nil), grind (all, limit, most_, below))
+    by_what (inr as_) below =
+        ( before, during ++ [ time now ], grind only (are, append_assoc)
+        , grind (as_, every_, rate, fair, charges_both during [ time now ]) )
+
+fair_on : (every most : ℕ) (so_far life : List Moment) (old new : Connection) → Fair every most so_far old
+    → Slow every most (so_far ++ life) → Life life old new → new.tired ≡ false
+unfolding Life
+fair_on every most so_far [] old new fair slow is = grind only (is, fair.2)
+fair_on every most so_far (charge ∷ after) old new fair slow (next, does, life) =
+    fair_on every most (so_far ++ [ charge ]) after next new (one_charge every most so_far after old next fair does slow)
+      (subst (Slow every most) (grind only (append_assoc)) slow) life
+fair_on every most so_far (time now ∷ after) old new fair slow (next, does, life) =
+    fair_on every most (so_far ++ [ time now ]) after next new (one_time every most now so_far old next fair does.0 does.1)
+      (subst (Slow every most) (grind only (append_assoc)) slow) life
+fair_on every most so_far (calm ∷ after) old new fair slow (next, does, life) =
+    fair_on every most (so_far ++ [ calm ]) after next new (one_calm every most so_far old next fair does)
+      (subst (Slow every most) (grind only (append_assoc)) slow) life
+
+pub slow_is_free : SlowIsFree
+unfolding charges clock
+slow_is_free old new life some full none awake lives slow =
+    fair_on old.patience.every old.patience.most [] life old new
+      (refl, refl, awake, grind only none, grind (none, some), ([], [], refl, grind (full, none))) slow lives

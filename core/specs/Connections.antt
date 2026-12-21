@@ -1,11 +1,13 @@
 -- What a connection does, said of all its streams at once.
 from Rattle.h2_core.specs.Flow use Moves, granted, room, spent
-from Rattle.h2_core.specs.Frames use head_bytes, word
+from Rattle.h2_core.specs.Frames use head_bytes, word, word_bytes
+from Rattle.h2_core.specs.Frames use framed
+from Rattle.h2_core.specs.Patience use Calm, Charged
 from Rattle.h2_core.specs.Messages use all_plain, request_of, response_of
 from Rattle.h2_core.specs.Phases use Receives, Sends
-from Rattle.h2_core.specs.Streams use OnlyAt, at, length_due_at, missing_in, phase_in, waits_in
+from Rattle.h2_core.specs.Streams use OnlyAt, at, length_due_at, missing_in, owes_in, phase_in, waits_in
 from Rattle.h2_core.types use
-    Abort, Content, Fields, Interim, Leaving, Response, connection-Connection as Connection, connection-Event as Event,
+    Abort, Content, Fields, Interim, Leaving, Response, connection-Connection as Connection, connection-Event as Event, hpack-table-Field as Field,
     Idle, Nothing, Over, Request,
     Bytes, Gone, Room, Start, Trailers,
     Wait, fault-Fault as Fault, flow-Window as Window, phase-Act as Act, phase-Phase as Phase,
@@ -53,6 +55,10 @@ KeepsWait id old new =
     ((waits_in new.streams id ≡ waits_in old.streams id) × (missing_in new.streams id ≡ missing_in old.streams id))
     ⊎ (at new.streams.list id ≡ None)
 
+-- A server still owes a response here if it did, or it is gone.
+abbrev pub KeepsOwing : (id : ℕ) → (old new : Connection) → Type 0
+KeepsOwing id old new = (owes_in new.streams id ≡ owes_in old.streams id) ⊎ (at new.streams.list id ≡ None)
+
 -- So many bytes of a body have come on this stream, and if they `end` it, it is gone or none are missing.
 abbrev pub CountsDown : (id count : ℕ) → (ends : Bool) → (due : Option ℕ) → (new : Connection) → Type 0
 CountsDown id count ends None new = missing_in new.streams id ≡ None
@@ -63,31 +69,33 @@ CountsDown id count ends (Some left) new =
 abbrev pub Granted : (by : ℕ) → (old new : Option Stream) → Type 0
 Granted by None new = new ≡ None
 Granted by (Some old) new =
-    (one : Stream) × (new ≡ Some one) × (one.phase ≡ old.phase) × (one.id ≡ old.id) × (one.part ≡ old.part) × (one.missing ≡ old.missing) × Moves (granted by) old.window one.window
+    (one : Stream) × (new ≡ Some one) × (one.phase ≡ old.phase) × (one.id ≡ old.id) × (one.part ≡ old.part) × (one.owes ≡ old.owes) × (one.missing ≡ old.missing) × Moves (granted by) old.window one.window
 
 -- What has happened to the streams and windows if the connection gives this event.
 abbrev pub Says : Event → (old new : Connection) → Type 0
 Says Wait old new = Quiet old.streams new.streams × SameWindow old new
 Says Nothing old new = Quiet old.streams new.streams × SameWindow old new
 Says (Request id fields ends) old new = (old.is_client ≡ false) × Received id (Fields ends) old new × (waits_in new.streams id ≡ false)
-    × ((shape : Shape) × (request_of fields ≡ Some shape) × CountsDown id 0 ends shape.length new) × (old.streams.last < id)
+    × ((shape : Shape) × (request_of fields ≡ Some shape) × CountsDown id 0 ends shape.length new) × (old.streams.last < id) × (owes_in new.streams id ≡ true)
+    × (new.streams.last ≡ id)
 Says (Response id fields ends) old new =
     (old.is_client ≡ true) × Received id (Fields ends) old new × IsOpen id old × Waited id true false old new
     × ((status : Status) × (response_of fields ≡ Some status) × (status.is_interim ≡ false)
       × CountsDown id 0 ends (length_due_at (at old.streams.list id) status) new)
+    × KeepsOwing id old new
 Says (Interim id fields) old new =
     (old.is_client ≡ true) × Received id (Fields false) old new × IsOpen id old × Waited id true true old new
     × ((status : Status) × (response_of fields ≡ Some status) × (status.is_interim ≡ true))
-    × KeepsWait id old new
+    × KeepsWait id old new × KeepsOwing id old new
 Says (Leaving last code) old new =
     (old.is_client ≡ true) × (new.leaving ≡ true) × (new.streams.last ≡ old.streams.last) × SameWindow old new
     × ((id : ℕ) → at new.streams.list id ≡ cond (leb id last) (at old.streams.list id) None)
 Says (Bytes id bytes ends) old new =
     Received id (Content ends) old new × IsOpen id old × Waited id false false old new
-    × CountsDown id (length bytes) ends (missing_in old.streams id) new
+    × CountsDown id (length bytes) ends (missing_in old.streams id) new × KeepsOwing id old new
 Says (Trailers id fields) old new =
     Received id (Fields true) old new × IsOpen id old × Waited id false false old new × (all_plain fields ≡ true)
-    × CountsDown id 0 true (missing_in old.streams id) new
+    × CountsDown id 0 true (missing_in old.streams id) new × KeepsOwing id old new
 Says (Gone id code) old new = IsOpen id old × Received id Abort old new × (at new.streams.list id ≡ None)
 Says (Room id by) old new =
     (new.start ≡ old.start) × SameSide old new × (new.streams.last ≡ old.streams.last) × OnlyAt id old.streams new.streams
@@ -116,7 +124,15 @@ carried _ = 0
 -- Every request gives the client one, and every one that ends early takes two. So there are never more of those than
 -- the patience at the start, plus the requests that didn't end early.
 abbrev pub energy : Connection → ℕ
-energy it = it.patience + length it.streams.list
+energy it = it.patience.left + length it.streams.list
+
+-- How a connection begins: with all its patience, and with no GOAWAY frame sent, so that the first may say any number.
+abbrev pub Fresh : Connection → Type 0
+Fresh it =
+    (it.patience.left ≡ it.patience.most) × (it.patience.since ≡ 0) × (it.tired ≡ false) × (it.said ≡ 2147483647)
+
+abbrev pub Rests : (old new : Connection) → Type 0
+Rests old new = (energy new ≤ energy old) × Calm old new
 
 abbrev pub gives : Event → ℕ
 gives (Request _ _ _) = 1
@@ -130,16 +146,34 @@ takes _ = 0
 abbrev pub Ending : Event → Type 0
 Ending event = elim event [ | Nothing ↦ ⊤ | Gone _ _ ↦ ⊤ | Over _ ↦ ⊤ | _ ↦ ⊥ ]
 
+-- What costs a point: the peer has reset a stream, or this side has sent it a RST_STREAM frame for an error. If there was
+-- none left, the connection is over.
+abbrev pub Costs : Event → (old new : Connection) → Type 0
+Costs (Gone _ _) old new = Charged old new
+Costs (Over _) old new = Charged old new
+Costs _ old new =
+    Charged old new
+    × ((id code : ℕ) × (before after : List ℕ) × (length old.out ≤ length before)
+      × (new.out ≡ before ++ framed 3 0 id (word_bytes code) ++ after))
+
 -- What every step keeps to.
 abbrev pub Took : (most : ℕ) → Event → (old new : Connection) → Type 0
 Took most event old new =
     Says event old new × (length new.out ≤ length old.out + most) × (held new.credit ≡ held old.credit + carried event)
     × (energy new + takes event ≤ energy old + gives event)
+    × (Calm old new ⊎ Costs event old new)
+
+-- A stream that was perhaps there has ended early, and the point for it is taken. If it wasn't there, nothing more happens.
+abbrev pub Dropped : (id : ℕ) → Event → (old new : Connection) → Type 0
+Dropped id event old new =
+    Says event old new × (length new.out ≤ length old.out + 17) × (held new.credit ≡ held old.credit + carried event)
+    × (energy new + takes event ≤ energy old + gives event) × Charged old new
+    × (event ≡ Nothing → (new.out ≡ old.out) × (at old.streams.list id ≡ None))
 
 -- The same for a frame that turned out to be wrong, before anything is done about it.
 abbrev pub TookOr : (most : ℕ) → Result Event Fault → (old new : Connection) → Type 0
 TookOr most (Ok event) old new = Took most event old new
-TookOr most (Err _) old new = Took most Nothing old new
+TookOr most (Err _) old new = Took most Nothing old new × Calm old new
 
 -- ---- What the program sends
 
@@ -150,7 +184,7 @@ abbrev pub Sent : (id : ℕ) → Act → (old new : Connection) → Type 0
 Sent id act old new =
     Sends (phase_in old.streams id) act (phase_in new.streams id) × OnlyAt id old.streams new.streams
     × KeepsWait id old new
-    × (new.streams.last ≡ old.streams.last) × (new.start ≡ old.start) × SameSide old new × (new.credit ≡ old.credit) × (energy new ≤ energy old)
+    × (new.streams.last ≡ old.streams.last) × (new.start ≡ old.start) × SameSide old new × (new.credit ≡ old.credit) × Rests old new
     × (at old.streams.list id ≡ None → ⊥)
 
 -- A client's request on a stream of its own (5.1.1): the number is odd, and higher than any before.
@@ -160,7 +194,7 @@ Opened id ends old new =
     × (waits_in new.streams id ≡ true)
     × (phase_in old.streams id ≡ Idle) × Sends (phase_in old.streams id) (Fields ends) (phase_in new.streams id)
     × OnlyAt id old.streams new.streams × SameWindow old new × (new.credit ≡ old.credit)
-    × (length old.streams.list < old.limit) × (energy new ≤ energy old + 2)
+    × (length old.streams.list < old.limit) × (energy new ≤ energy old + 2) × Calm old new
 
 -- A header block as a HEADERS frame and the CONTINUATION frames that it needs.
 pub data Split : (id kind flags : ℕ) → (block bytes : List ℕ) → Type 0 where
@@ -171,10 +205,21 @@ pub data Split : (id kind flags : ℕ) → (block bytes : List ℕ) → Type 0 w
       → Split id kind flags (first ++ rest)
         (head_bytes (record { length = 16384; kind = kind; flags = flags; stream = id }) ++ first ++ bytes)
 
+-- The fields that go out here are those of a response while one is due, and trailers after it. One that isn't the final
+-- response (from 100 to 199) can't be the end.
+abbrev pub SaysWellIf : (owes : Bool) → (id : ℕ) → List Field → (ends : Bool) → (new : Connection) → Type 0
+SaysWellIf true id fields ends new =
+    (status : Status) × (response_of fields ≡ Some status) × (owes_in new.streams id ≡ status.is_interim)
+    × (status.is_interim ≡ true → ends ≡ false)
+SaysWellIf false id fields ends new = (all_plain fields ≡ true) × (ends ≡ true) × (owes_in new.streams id ≡ false)
+
+abbrev pub SaysWell : (id : ℕ) → List Field → (ends : Bool) → (old new : Connection) → Type 0
+SaysWell id fields ends old new = SaysWellIf (owes_in old.streams id) id fields ends new
+
 -- One DATA frame with the first of these bytes, as many as fit both windows.
 abbrev pub SentData : (id count : ℕ) → (bytes : List ℕ) → (ends : Bool) → (old new : Connection) → Type 0
 SentData id count bytes ends old new =
-    Sent id (Content ends) old new
+    Sent id (Content ends) old new × (owes_in old.streams id ≡ false) × (owes_in new.streams id ≡ false)
     × (count ≤ 16384) × (count ≤ length bytes)
     × (count ≤ room 65535 old.window) × Moves (spent count) old.window new.window
     × ((one : Stream) × (at old.streams.list id ≡ Some one) × (count ≤ room old.start one.window)

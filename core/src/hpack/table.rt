@@ -101,3 +101,17 @@ impl Table {
         }
     }
 }
+
+/// Whether the sizes of these fields add up to at most this.
+pub fn fit(fields: &[Field], most: u32) -> bool
+    ensures { result ≡ leb (all_sizes fields.now) most }
+{
+    let mut room = most as usize;
+    for field in fields {
+        if !field.fits(room) {
+            return false;
+        }
+        room -= field.size();
+    }
+    true
+}
