@@ -1,0 +1,64 @@
+-- Lemmas about `specs/Messages.antt`.
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
+from Rattle.h2_core.specs.Messages use
+    agree, agree_later, all_plain, between, decimal, is_pseudo, length_in, pseudos, same, small
+from Rattle.h2_core.types use hpack-table-Field as Field
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.Bool use eqb
+from native.List use drop, get_elem?
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+-- `==` on slices is `same`.
+pub same_as_eq : (one other : List ℕ) → list_eq (λ x y. is_eq (nat_cmp x y)) one other ≡ same one other
+unfolding same
+same_as_eq [] [] = refl
+same_as_eq [] (_ ∷ _) = refl
+same_as_eq (_ ∷ _) [] = refl
+same_as_eq (a ∷ one) (b ∷ other) = grind (same_as_eq one other)
+
+-- A number only grows with its digits.
+pub grows : (so_far : ℕ) (digits : List ℕ) (number : ℕ) → decimal so_far digits ≡ Some number → so_far ≤ number
+unfolding decimal
+grows so_far [] number is = grind (is)
+grows so_far (octet ∷ digits) number is =
+    by_digit (grows (so_far * 10 + (octet - 48)) digits number) (between 48 57 octet) refl
+  where
+    by_digit : (decimal (so_far * 10 + (octet - 48)) digits ≡ Some number → so_far * 10 + (octet - 48) ≤ number)
+        → (it : Bool) → between 48 57 octet ≡ it → so_far ≤ number
+    by_digit later true good = grind (later, good, is)
+    by_digit later false bad = absurd (grind (bad, is))
+
+-- A number that is too large already stays so.
+pub too_large : (so_far : ℕ) (digits : List ℕ) → 18446744073709551615 < so_far → small (decimal so_far digits) ≡ None
+too_large so_far digits large = by_what (decimal so_far digits) refl
+  where
+    by_what : (it : Option ℕ) → decimal so_far digits ≡ it → small (decimal so_far digits) ≡ None
+    by_what None is = grind (is)
+    by_what (Some number) is = grind (grows so_far digits number is, is, large)
+
+pub nothing_so_far : (others : Option (Option ℕ)) → agree_later None others ≡ others
+nothing_so_far None = refl
+nothing_so_far (Some None) = refl
+nothing_so_far (Some (Some _)) = refl
+
+-- One more length, which is there.
+pub one_length : (so_far : Option ℕ) (given : ℕ) (others : Option (Option ℕ))
+    → agree_later so_far (agree_later (Some given) others)
+      ≡ elim so_far [
+          | None ↦ agree_later (Some given) others
+          | Some earlier ↦ cond (eqb earlier given) (agree_later (Some given) others) None
+        ]
+one_length None given others = nothing_so_far (agree_later (Some given) others)
+one_length (Some earlier) given None = grind
+one_length (Some earlier) given (Some None) = grind
+one_length (Some earlier) given (Some (Some other)) = grind
+
+pub one_pseudo : (fields : List Field) (place : ℕ) (field : Field) → get_elem? fields place ≡ Some field
+    → pseudos (drop place fields) ≡ cond (is_pseudo field) (pseudos (drop (place + 1) fields) + 1) 0
+unfolding pseudos
+one_pseudo [] place field is = absurd (grind only is)
+one_pseudo (_ ∷ fields) zero field is = grind
+one_pseudo (_ ∷ fields) (suc place) field is = grind only (one_pseudo fields place field is)

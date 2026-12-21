@@ -12,6 +12,8 @@ pub mod Histories
 pub mod HpackLaws
 pub mod HuffmanLaws
 pub mod HuffmanPaths
+pub mod MessageLaws
+pub mod Messages
 pub mod NumberLaws
 pub mod Numbers
 pub mod PhaseLaws

@@ -1,0 +1,115 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Messages {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.h2_core.crate.needs {𝓁} use
+    message-is-returns-goal,
+    message-is_name-loop-octet-preserved-goal,
+    message-is_name-returns-goal,
+    message-is_value-loop-octet-preserved-goal,
+    message-is_value-returns-goal,
+    message-are_known-loop-field-preserved-goal,
+    message-are_known-returns-goal,
+    message-check_trailers-loop-field-preserved-goal,
+    message-check_trailers-returns-goal,
+    message-number-returns-then-octet-gt57-goal,
+    message-number-returns-then-number-digit-goal,
+    message-number-loop-octet-preserved-goal,
+    message-number-returns-goal,
+    message-check_rest-returns-then-not-is_plain-goal,
+    message-check_rest-returns-in_err-given-goal,
+    message-check_rest-returns-then-earlier-given-goal,
+    message-check_rest-loop-field-preserved-goal,
+    message-check_rest-returns-goal,
+    message-find-loop-field-preserved-goal,
+    message-find-returns-goal,
+    message-count_pseudos-loop-count-preserved-goal,
+    message-count_pseudos-returns-goal
+from Rattle.h2_core.crate.proofs.MessageLaws use
+    nothing_so_far, one_length, one_pseudo, same_as_eq, too_large
+from Rattle.h2_core.crate.proofs.Rules use lists
+from Rattle.h2_core.specs.Messages use all, all_known, all_plain, decimal, length_in, pseudos, values
+
+pub message-is-returns : message-is-returns-goal
+message-is-returns known = grind (same_as_eq known.args.one.now known.args.other.now)
+
+pub message-is_name-loop-octet-preserved : message-is_name-loop-octet-preserved-goal
+unfolding all
+message-is_name-loop-octet-preserved known = grind (lists)
+
+pub message-is_name-returns : message-is_name-returns-goal
+unfolding all
+message-is_name-returns known = grind (lists)
+
+pub message-is_value-loop-octet-preserved : message-is_value-loop-octet-preserved-goal
+unfolding all
+message-is_value-loop-octet-preserved known = grind (lists)
+
+pub message-is_value-returns : message-is_value-returns-goal
+unfolding all
+message-is_value-returns known = grind (lists)
+
+pub message-are_known-loop-field-preserved : message-are_known-loop-field-preserved-goal
+unfolding all_known
+message-are_known-loop-field-preserved known = grind (lists)
+
+pub message-are_known-returns : message-are_known-returns-goal
+unfolding all_known
+message-are_known-returns known = grind (lists)
+
+pub message-check_trailers-loop-field-preserved : message-check_trailers-loop-field-preserved-goal
+unfolding all_plain
+message-check_trailers-loop-field-preserved known = grind (lists)
+
+pub message-check_trailers-returns : message-check_trailers-returns-goal
+unfolding all_plain
+message-check_trailers-returns known = grind (lists)
+
+pub message-number-returns-then-octet-gt57 : message-number-returns-then-octet-gt57-goal
+unfolding decimal
+message-number-returns-then-octet-gt57 known = grind (lists)
+
+pub message-number-returns-then-number-digit : message-number-returns-then-number-digit-goal
+unfolding decimal
+message-number-returns-then-number-digit known = grind (lists, too_large)
+
+pub message-number-loop-octet-preserved : message-number-loop-octet-preserved-goal
+unfolding decimal
+message-number-loop-octet-preserved known = grind (lists)
+
+pub message-number-returns : message-number-returns-goal
+unfolding decimal
+message-number-returns known = grind (lists)
+
+pub message-check_rest-returns-then-not-is_plain : message-check_rest-returns-then-not-is_plain-goal
+unfolding all_plain length_in
+message-check_rest-returns-then-not-is_plain known = grind (lists, one_length, nothing_so_far)
+
+pub message-check_rest-returns-in_err-given : message-check_rest-returns-in_err-given-goal
+unfolding all_plain length_in
+message-check_rest-returns-in_err-given known = grind (lists, one_length, nothing_so_far)
+
+pub message-check_rest-returns-then-earlier-given : message-check_rest-returns-then-earlier-given-goal
+unfolding all_plain length_in
+message-check_rest-returns-then-earlier-given known = grind (lists, one_length, nothing_so_far)
+
+pub message-check_rest-loop-field-preserved : message-check_rest-loop-field-preserved-goal
+unfolding all_plain length_in
+message-check_rest-loop-field-preserved known = grind (lists, one_length, nothing_so_far)
+
+pub message-check_rest-returns : message-check_rest-returns-goal
+unfolding all_plain length_in
+message-check_rest-returns known = grind (lists, one_length, nothing_so_far)
+
+pub message-find-loop-field-preserved : message-find-loop-field-preserved-goal
+unfolding values
+message-find-loop-field-preserved known = grind (lists)
+
+pub message-find-returns : message-find-returns-goal
+unfolding values
+message-find-returns known = grind (lists)
+
+pub message-count_pseudos-loop-count-preserved : message-count_pseudos-loop-count-preserved-goal
+message-count_pseudos-loop-count-preserved known = grind (lists, one_pseudo known.args.fields.now known.loop-count.count)
+
+pub message-count_pseudos-returns : message-count_pseudos-returns-goal
+unfolding pseudos
+message-count_pseudos-returns known = grind (lists, one_pseudo known.args.fields.now known.loop-count.count)

@@ -1,0 +1,183 @@
+-- What the fields of a message have to be: RFC 9113, 8.2 and 8.3, written from the text and not from the code.
+from Rattle.h2_core.types use hpack-table-Field as Field, message-Shape as Shape, message-Status as Status
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+-- ---- Texts, as their octets
+
+abbrev pub of_status : List ℕ
+of_status = [ 58, 115, 116, 97, 116, 117, 115 ] -- :status
+abbrev pub of_method : List ℕ
+of_method = [ 58, 109, 101, 116, 104, 111, 100 ] -- :method
+abbrev pub of_scheme : List ℕ
+of_scheme = [ 58, 115, 99, 104, 101, 109, 101 ] -- :scheme
+abbrev pub of_path : List ℕ
+of_path = [ 58, 112, 97, 116, 104 ] -- :path
+abbrev pub of_authority : List ℕ
+of_authority = [ 58, 97, 117, 116, 104, 111, 114, 105, 116, 121 ] -- :authority
+abbrev pub content_length : List ℕ
+content_length = [ 99, 111, 110, 116, 101, 110, 116, 45, 108, 101, 110, 103, 116, 104 ] -- content-length
+abbrev pub connection : List ℕ
+connection = [ 99, 111, 110, 110, 101, 99, 116, 105, 111, 110 ] -- connection
+abbrev pub proxy_connection : List ℕ
+proxy_connection = [ 112, 114, 111, 120, 121, 45, 99, 111, 110, 110, 101, 99, 116, 105, 111, 110 ] -- proxy-connection
+abbrev pub keep_alive : List ℕ
+keep_alive = [ 107, 101, 101, 112, 45, 97, 108, 105, 118, 101 ] -- keep-alive
+abbrev pub transfer_encoding : List ℕ
+transfer_encoding = [ 116, 114, 97, 110, 115, 102, 101, 114, 45, 101, 110, 99, 111, 100, 105, 110, 103 ] -- transfer-encoding
+abbrev pub upgrade : List ℕ
+upgrade = [ 117, 112, 103, 114, 97, 100, 101 ] -- upgrade
+abbrev pub te : List ℕ
+te = [ 116, 101 ] -- te
+abbrev pub trailers : List ℕ
+trailers = [ 116, 114, 97, 105, 108, 101, 114, 115 ] -- trailers
+abbrev pub connect : List ℕ
+connect = [ 67, 79, 78, 78, 69, 67, 84 ] -- CONNECT
+abbrev pub head : List ℕ
+head = [ 72, 69, 65, 68 ] -- HEAD
+
+unfoldable pub same : (one other : List ℕ) → Bool
+same [] [] = true
+same (a ∷ one) (b ∷ other) = eqb a b && same one other
+same _ _ = false
+
+-- ---- One field
+
+unfoldable pub all : (ℕ → Bool) → List ℕ → Bool
+all test [] = true
+all test (octet ∷ later) = test octet && all test later
+
+abbrev pub between : (low high octet : ℕ) → Bool
+between low high octet = leb low octet && leb octet high
+
+-- A name is a token (RFC 9110, 5.6.2) without upper case: digits, letters and ! # $ % & ' * + - . ^ _ ` | ~
+abbrev pub name_octet : ℕ → Bool
+name_octet octet =
+    between 48 57 octet || between 97 122 octet || eqb octet 33 || eqb octet 35 || eqb octet 36 || eqb octet 37
+    || eqb octet 38 || eqb octet 39 || eqb octet 42 || eqb octet 43 || eqb octet 45 || eqb octet 46 || eqb octet 94
+    || eqb octet 95 || eqb octet 96 || eqb octet 124 || eqb octet 126
+
+abbrev pub is_name : List ℕ → Bool
+is_name name = ltb 0 (length name) && all name_octet name
+
+-- 8.2.1: no NUL, LF or CR, and no space or tab at either end.
+abbrev pub value_octet : ℕ → Bool
+value_octet octet = not (eqb octet 0 || eqb octet 10 || eqb octet 13)
+
+abbrev pub is_space : ℕ → Bool
+is_space octet = eqb octet 32 || eqb octet 9
+
+abbrev pub is_value : List ℕ → Bool
+is_value value =
+    all value_octet value && not (is_space (get_or value 0 0)) && not (is_space (get_or value (length value - 1) 0))
+
+-- 8.2.2: fields that are about one connection of HTTP/1 are malformed here, and `te` may only say `trailers`.
+abbrev pub is_of_connection : Field → Bool
+is_of_connection field =
+    same field.name connection || same field.name proxy_connection || same field.name keep_alive
+    || same field.name transfer_encoding || same field.name upgrade
+    || (same field.name te && not (same field.value trailers))
+
+-- A field that isn't a pseudo-header field. Its name can't begin with a colon, since that isn't in a token.
+abbrev pub is_plain : Field → Bool
+is_plain field = is_name field.name && is_value field.value && not (is_of_connection field)
+
+-- ---- The fields after the pseudo-header fields
+
+unfoldable pub all_plain : List Field → Bool
+all_plain [] = true
+all_plain (field ∷ later) = is_plain field && all_plain later
+
+unfoldable pub decimal : (so_far : ℕ) → List ℕ → Option ℕ
+decimal so_far [] = Some so_far
+decimal so_far (octet ∷ later) = cond (between 48 57 octet) (decimal (so_far * 10 + (octet - 48)) later) None
+
+-- One digit or more, for a number below 2^64.
+abbrev pub small : Option ℕ → Option ℕ
+small (Some number) = cond (ltb number 18446744073709551616) (Some number) None
+small None = None
+
+abbrev pub length_of : List ℕ → Option ℕ
+length_of value = cond (ltb 0 (length value)) (small (decimal 0 value)) None
+
+-- Two lengths that a message gives have to be the same (RFC 9110, 8.6).
+abbrev pub agree : (one other : Option ℕ) → Option (Option ℕ)
+agree None other = Some other
+agree one None = Some one
+agree (Some one) (Some other) = cond (eqb one other) (Some (Some one)) None
+
+abbrev pub agree_later : Option ℕ → Option (Option ℕ) → Option (Option ℕ)
+agree_later one None = None
+agree_later one (Some other) = agree one other
+
+abbrev pub with_number : Option ℕ → Option (Option ℕ) → Option (Option ℕ)
+with_number None _ = None
+with_number (Some number) others = agree_later (Some number) others
+
+-- The length that the fields give, if any does. It is none at all if one isn't a number, or two differ.
+unfoldable pub length_in : List Field → Option (Option ℕ)
+length_in [] = Some None
+length_in (field ∷ later) =
+    cond (same field.name content_length) (with_number (length_of field.value) (length_in later)) (length_in later)
+
+abbrev pub rest_of : List Field → Option (Option ℕ)
+rest_of fields = cond (all_plain fields) (length_in fields) None
+
+-- ---- A response: `:status` with three digits, and then plain fields
+
+abbrev pub code_of : List ℕ → Option ℕ
+code_of (a ∷ b ∷ c ∷ []) =
+    cond (between 49 57 a && between 48 57 b && between 48 57 c && not (eqb a 49 && eqb b 48 && eqb c 49))
+      (Some ((a - 48) * 100 + (b - 48) * 10 + (c - 48))) None
+code_of _ = None
+
+abbrev pub status_with : (code : Option ℕ) → (length : Option (Option ℕ)) → Option Status
+status_with (Some code) (Some length) =
+    Some (record { is_interim = ltb code 200; is_empty = eqb code 204 || eqb code 304; length = length })
+status_with _ _ = None
+
+abbrev pub response_of : List Field → Option Status
+response_of (first ∷ rest) = cond (same first.name of_status) (status_with (code_of first.value) (rest_of rest)) None
+response_of [] = None
+
+-- ---- A request: pseudo-header fields, each at most once, and then plain fields
+
+abbrev pub is_pseudo : Field → Bool
+is_pseudo field = eqb (get_or field.name 0 0) 58
+
+unfoldable pub pseudos : List Field → ℕ
+pseudos [] = 0
+pseudos (field ∷ later) = cond (is_pseudo field) (pseudos later + 1) 0
+
+unfoldable pub all_known : List Field → Bool
+all_known [] = true
+all_known (field ∷ later) =
+    (same field.name of_method || same field.name of_scheme || same field.name of_path || same field.name of_authority)
+    && is_value field.value && all_known later
+
+-- Every value that is given for this name.
+unfoldable pub values : (name : List ℕ) → List Field → List (List ℕ)
+values name [] = []
+values name (field ∷ later) = cond (same field.name name) (field.value ∷ values name later) (values name later)
+
+-- 8.3.1, and 8.5 for CONNECT.
+abbrev pub shape_of : (methods schemes paths authorities : List (List ℕ)) → (length : Option ℕ) → Option Shape
+shape_of (method ∷ []) [] [] (_ ∷ []) length =
+    cond (same method connect) (Some (record { length = length; is_head = false; is_connect = true })) None
+shape_of (method ∷ []) (_ ∷ []) (path ∷ []) authorities given =
+    cond (not (same method connect) && ltb 0 (length method) && ltb 0 (length path) && leb (length authorities) 1)
+      (Some (record { length = given; is_head = same method head; is_connect = false })) None
+shape_of _ _ _ _ _ = None
+
+abbrev pub shape_with : Option (Option ℕ) → List Field → Option Shape
+shape_with None _ = None
+shape_with (Some length) first =
+    shape_of (values of_method first) (values of_scheme first) (values of_path first) (values of_authority first) length
+
+abbrev pub request_of : List Field → Option Shape
+request_of fields =
+    let first = take (pseudos fields) fields in
+    cond (all_known first) (shape_with (rest_of (drop (pseudos fields) fields)) first) None

@@ -1,62 +1,111 @@
 //! What the fields of a message have to be (RFC 9113, 8.2 and 8.3).
 
+ghost { from Rattle.h2_core.specs.Messages use all, all_known, all_plain, code_of, is_name, is_of_connection, is_plain, is_pseudo, is_space, is_value, length_in, name_octet, length_of, pseudos, request_of, response_of, rest_of, same, value_octet, values };
+ghost { from Rattle.h2_core.types use Absent, Several, Single };
+
 use crate::hpack::table::Field;
 use std::vec::Vec;
 
+fn is(one: &[u8], other: &[u8]) -> bool
+    ensures { result ≡ same one.now other.now }
+{
+    one == other
+}
+
 /// Whether an octet can be in a field's name: those of a token (RFC 9110, 5.6.2), without upper case.
-fn is_name_octet(octet: u8) -> bool {
+fn is_name_octet(octet: u8) -> bool
+    ensures { result ≡ name_octet octet }
+{
     matches!(octet, b'a'..=b'z' | b'0'..=b'9' | b'!' | b'#'..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'^'..=b'`' | b'|' | b'~')
 }
 
-fn is_name(name: &[u8]) -> bool {
+fn is_name(name: &[u8]) -> bool
+    ensures { result ≡ is_name name.now }
+{
+    let mut is_right = name.len() > 0;
     for &octet in name {
-        if !is_name_octet(octet) {
-            return false;
-        }
+        is_right = is_right && is_name_octet(octet);
     }
-    name.len() > 0
+    is_right
 }
 
 /// Whether it has no NUL, CR or LF, and no space at an end.
-fn is_value(value: &[u8]) -> bool {
+fn is_value(value: &[u8]) -> bool
+    ensures { result ≡ is_value value.now }
+{
+    let mut is_right = value.len() == 0 || !is_space(value[0]) && !is_space(value[value.len() - 1]);
     for &octet in value {
-        if octet == 0 || octet == b'\n' || octet == b'\r' {
-            return false;
-        }
+        is_right = is_right && octet != 0 && octet != b'\n' && octet != b'\r';
     }
-    value.len() == 0 || !is_space(value[0]) && !is_space(value[value.len() - 1])
+    is_right
 }
 
-fn is_space(octet: u8) -> bool {
+fn is_space(octet: u8) -> bool
+    ensures { result ≡ is_space octet }
+{
     octet == b' ' || octet == b'\t'
 }
 
 /// Whether it's a field that only has a meaning for one connection of HTTP/1 (8.2.2).
-fn is_of_connection(field: &Field) -> bool {
+fn is_of_connection(field: &Field) -> bool
+    ensures { result ≡ is_of_connection field.now }
+{
     let name = &field.name[..];
-    name == b"connection"
-        || name == b"proxy-connection"
-        || name == b"keep-alive"
-        || name == b"transfer-encoding"
-        || name == b"upgrade"
-        || name == b"te" && &field.value[..] != b"trailers"
+    is(name, b"connection")
+        || is(name, b"proxy-connection")
+        || is(name, b"keep-alive")
+        || is(name, b"transfer-encoding")
+        || is(name, b"upgrade")
+        || is(name, b"te") && !is(&field.value, b"trailers")
 }
 
 /// Whether a field that isn't a pseudo-header field may be in a message.
-fn is_plain(field: &Field) -> bool {
+fn is_plain(field: &Field) -> bool
+    ensures { result ≡ is_plain field.now }
+{
     is_name(&field.name) && is_value(&field.value) && !is_of_connection(field)
 }
 
 /// The value of a `content-length`, if it's a number.
-fn number(value: &[u8]) -> Option<u64> {
+fn number(value: &[u8]) -> Option<u64>
+    ensures { result ≡ length_of value.now }
+{
+    if value.len() == 0 {
+        return None;
+    }
     let mut number = 0u64;
     for &octet in value {
         if octet < b'0' || octet > b'9' {
             return None;
         }
-        number = number.checked_mul(10)?.checked_add((octet - b'0') as u64)?;
+        let digit = (octet - b'0') as u64;
+        if number > (u64::MAX - digit) / 10 {
+            return None;
+        }
+        number = number * 10 + digit;
     }
-    if value.len() == 0 { None } else { Some(number) }
+    Some(number)
+}
+
+/// Looks at fields that are no pseudo-header fields. It gives the length of the body, if they say it, or none at all if
+/// they are malformed.
+fn check_rest(fields: &[Field]) -> Option<Option<u64>>
+    ensures { result ≡ rest_of fields.now }
+{
+    let mut length = None;
+    for field in fields {
+        if !is_plain(field) {
+            return None;
+        }
+        if is(&field.name, b"content-length") {
+            let given = number(&field.value)?;
+            if let Some(earlier) = length && earlier != given {
+                return None;
+            }
+            length = Some(given);
+        }
+    }
+    Some(length)
 }
 
 /// What a request's fields say about the request.
@@ -68,56 +117,85 @@ pub struct Shape {
     pub is_connect: bool,
 }
 
-/// Looks at the fields of a request. It gives none if they are malformed.
-pub fn check_request(fields: &[Field]) -> Option<Shape> {
-    let mut method: Option<&[u8]> = None;
-    let mut scheme = false;
-    let mut path: Option<&[u8]> = None;
-    let mut authority = false;
-    let mut plain = false;
-    let mut length = None;
+/// The values of one name.
+#[derive(Clone, Copy)]
+enum Found<'a> {
+    Absent,
+    Single(&'a [u8]),
+    Several,
+}
+
+fn find<'a>(fields: &'a [Field], name: &[u8]) -> Found<'a>
+    ensures {
+        elim result [
+            | Absent ↦ values name.now fields.now ≡ []
+            | Single value ↦ values name.now fields.now ≡ [ value.now ]
+            | Several ↦ 2 ≤ length (values name.now fields.now)
+        ]
+    }
+{
+    let mut found = Found::Absent;
     for field in fields {
-        let name = &field.name[..];
-        if name.len() > 0 && name[0] == b':' {
-            if plain || !is_value(&field.value) {
-                return None;
-            }
-            if name == b":method" && method.is_none() {
-                method = Some(&field.value[..]);
-            } else if name == b":scheme" && !scheme {
-                scheme = true;
-            } else if name == b":path" && path.is_none() {
-                path = Some(&field.value[..]);
-            } else if name == b":authority" && !authority {
-                authority = true;
-            } else {
-                return None;
-            }
-        } else {
-            plain = true;
-            if !is_plain(field) {
-                return None;
-            }
-            if name == b"content-length" {
-                let given = number(&field.value)?;
-                if let Some(earlier) = length && earlier != given {
-                    return None;
-                }
-                length = Some(given);
-            }
+        if is(&field.name, name) {
+            found = match found {
+                Found::Absent => Found::Single(&field.value),
+                _ => Found::Several,
+            };
         }
     }
-    let method = method?;
-    // CONNECT has only an authority (8.5).
-    let is_whole = if method == b"CONNECT" {
-        authority && !scheme && path.is_none()
-    } else {
-        scheme && path.is_some_and(|path| path.len() > 0)
-    };
-    if method.len() == 0 || !is_whole {
+    found
+}
+
+/// How many pseudo-header fields there are at the start.
+fn count_pseudos(fields: &[Field]) -> usize
+    ensures { (result ≡ pseudos fields.now) × (result ≤ length fields.now) }
+{
+    let mut count = 0;
+    while count < fields.len() && fields[count].name.len() > 0 && fields[count].name[0] == b':' {
+        count += 1;
+    }
+    count
+}
+
+fn are_known(fields: &[Field]) -> bool
+    ensures { result ≡ all_known fields.now }
+{
+    let mut are_right = true;
+    for field in fields {
+        let name = &field.name[..];
+        are_right = are_right
+            && (is(name, b":method") || is(name, b":scheme") || is(name, b":path") || is(name, b":authority"))
+            && is_value(&field.value);
+    }
+    are_right
+}
+
+/// Looks at the fields of a request. It gives none if they are malformed.
+pub fn check_request(fields: &[Field]) -> Option<Shape>
+    ensures { result ≡ request_of fields.now }
+{
+    let count = count_pseudos(fields);
+    let first = &fields[..count];
+    if !are_known(first) {
         return None;
     }
-    Some(Shape { length, is_head: method == b"HEAD", is_connect: method == b"CONNECT" })
+    let length = check_rest(&fields[count..])?;
+    let (scheme, path, authority) = (find(first, b":scheme"), find(first, b":path"), find(first, b":authority"));
+    let Found::Single(method) = find(first, b":method") else {
+        return None;
+    };
+    match (scheme, path, authority) {
+        // CONNECT has only an authority (8.5).
+        (Found::Absent, Found::Absent, Found::Single(_)) if is(method, b"CONNECT") => {
+            Some(Shape { length, is_head: false, is_connect: true })
+        }
+        (Found::Single(_), Found::Single(path), Found::Absent | Found::Single(_))
+            if !is(method, b"CONNECT") && method.len() > 0 && path.len() > 0 =>
+        {
+            Some(Shape { length, is_head: is(method, b"HEAD"), is_connect: false })
+        }
+        _ => None,
+    }
 }
 
 /// What a response's fields say about the response.
@@ -132,56 +210,38 @@ pub struct Status {
 }
 
 /// Looks at the fields of a response. It gives none if they are malformed.
-pub fn check_response(fields: &[Field]) -> Option<Status> {
-    let mut status: Option<u32> = None;
-    let mut plain = false;
-    let mut length = None;
-    for field in fields {
-        let name = &field.name[..];
-        if name.len() > 0 && name[0] == b':' {
-            if plain || name != b":status" || status.is_some() {
-                return None;
-            }
-            status = Some(status_code(&field.value)?);
-        } else {
-            plain = true;
-            if !is_plain(field) {
-                return None;
-            }
-            if name == b"content-length" {
-                let given = number(&field.value)?;
-                if let Some(earlier) = length && earlier != given {
-                    return None;
-                }
-                length = Some(given);
-            }
-        }
+pub fn check_response(fields: &[Field]) -> Option<Status>
+    ensures { result ≡ response_of fields.now }
+{
+    if fields.len() == 0 || !is(&fields[0].name, b":status") {
+        return None;
     }
-    let status = status?;
-    Some(Status { is_interim: status < 200, is_empty: status == 204 || status == 304, length })
+    let code = status_code(&fields[0].value)?;
+    let length = check_rest(&fields[1..])?;
+    Some(Status { is_interim: code < 200, is_empty: code == 204 || code == 304, length })
 }
 
 /// Three digits, from 100 on. HTTP/2 has no 101 (8.6).
-fn status_code(value: &[u8]) -> Option<u32> {
+fn status_code(value: &[u8]) -> Option<u32>
+    ensures { result ≡ code_of value.now }
+{
     if value.len() != 3 {
         return None;
     }
-    let mut code = 0u32;
-    for &octet in value {
-        if octet < b'0' || octet > b'9' || code > 99 {
-            return None;
-        }
-        code = code * 10 + (octet - b'0') as u32;
+    let (a, b, c) = (value[0], value[1], value[2]);
+    if a < b'1' || a > b'9' || b < b'0' || b > b'9' || c < b'0' || c > b'9' || a == b'1' && b == b'0' && c == b'1' {
+        return None;
     }
-    if code < 100 || code == 101 { None } else { Some(code) }
+    Some((a - b'0') as u32 * 100 + (b - b'0') as u32 * 10 + (c - b'0') as u32)
 }
 
 /// Whether these can be the trailers of a message. They have no pseudo-header fields.
-pub fn check_trailers(fields: &[Field]) -> bool {
+pub fn check_trailers(fields: &[Field]) -> bool
+    ensures { result ≡ all_plain fields.now }
+{
+    let mut are_plain = true;
     for field in fields {
-        if !is_plain(field) {
-            return false;
-        }
+        are_plain = are_plain && is_plain(field);
     }
-    true
+    are_plain
 }

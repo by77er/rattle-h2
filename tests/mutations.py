@@ -16,7 +16,7 @@ import tempfile
 CONNECTION, STREAM, STREAMS = "core/src/connection.rt", "core/src/stream.rt", "core/src/streams.rt"
 FLOW, FRAME, PHASE = "core/src/flow.rt", "core/src/frame.rt", "core/src/phase.rt"
 BLOCK, TABLE, HUFFMAN = "core/src/hpack/block.rt", "core/src/hpack/table.rt", "core/src/huffman.rt"
-NUMBER = "core/src/hpack/number.rt"
+NUMBER, MESSAGE = "core/src/hpack/number.rt", "core/src/message.rt"
 BOXES, STATE, SERVER = "server/src/boxes.rt", "server/src/mailbox.rt", "server/src/server.rt"
 
 # What it breaks, the file, the text to replace, and the new text.
@@ -60,6 +60,20 @@ MUTATIONS = [
     ("a PUSH_PROMISE from a client passes", FRAME, "5 => Err(PROTOCOL),", "5 => Ok(Frame::Unknown),"),
     ("a window update of nothing passes", FRAME, "if by == 0 {", "if by == 0 && stream == 0 {"),
     ("the dynamic table forgets its limit", TABLE, "while self.size > room && ", "while self.size > room + 1 && "),
+    ("a name may have upper case", MESSAGE, "b'a'..=b'z' | b'0'", "b'A'..=b'Z' | b'a'..=b'z' | b'0'"),
+    ("a name may be empty", MESSAGE, "let mut is_right = name.len() > 0;", "let mut is_right = true;"),
+    ("a value may have a line's end", MESSAGE, " && octet != b'\\r'", ""),
+    ("a value may end with a space", MESSAGE, " && !is_space(value[value.len() - 1])", ""),
+    ("a message may have transfer-encoding", MESSAGE, "        || is(name, b\"transfer-encoding\")\n", ""),
+    ("two lengths may differ", MESSAGE, " && earlier != given", " && earlier > given"),
+    ("a length may have other signs", MESSAGE, "octet < b'0' || octet > b'9' {", "octet > b'9' || octet < b'+' {"),
+    ("a second path passes", MESSAGE, "_ => Found::Several,", "other => other,"),
+    ("a pseudo-header field may be unknown", MESSAGE, "        are_right = are_right\n            && (is(name, b\":method\") || is(name, b\":scheme\") || is(name, b\":path\") || is(name, b\":authority\"))\n            &&", "        are_right = are_right &&"),
+    ("a path may be empty", MESSAGE, " && path.len() > 0", ""),
+    ("CONNECT may have a path", MESSAGE, "if !is(method, b\"CONNECT\") && method.len() > 0", "if method.len() > 0"),
+    ("a response may say 101", MESSAGE, " || a == b'1' && b == b'0' && c == b'1'", ""),
+    ("malformed trailers pass", CONNECTION, "message::check_trailers(&fields)", "true"),
+    ("a malformed response passes", CONNECTION, "let Some(status) = message::check_response(&fields) else {\n            return Err(Fault::OfStream(stream, PROTOCOL_ERROR));\n        };", "let status = message::check_response(&fields).unwrap_or(message::Status { is_interim: false, is_empty: false, length: None });"),
     # A client's side
     ("a client opens more streams than the server takes", CONNECTION, "self.streams.len() < self.limit as usize\n            && ", ""),
     ("a client opens more streams than its memory allows", CONNECTION, "\n            && self.streams.len() < MOST_STREAMS", ""),

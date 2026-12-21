@@ -1,8 +1,12 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.h2_core.crate.given use hpack-block-are_short-given, connection-impl-Connection-take_settings-given, connection-put_fields-given, hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, streams-impl-Streams-all_fit-given, streams-impl-Streams-cut-given, streams-impl-Streams-place-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
+from Rattle.h2_core.crate.given use message-is_name-given, message-is_value-given, message-number-given, message-check_rest-given, message-find-given, message-count_pseudos-given, message-are_known-given, message-check_trailers-given, hpack-block-are_short-given, connection-impl-Connection-take_settings-given, connection-put_fields-given, hpack-block-put-given, hpack-block-read-given, hpack-number-put-given, hpack-table-impl-Table-evict-given, streams-impl-Streams-all_fit-given, streams-impl-Streams-cut-given, streams-impl-Streams-place-given, hpack-number-read_later-size-type, huffman-decode-given, huffman-encode-given
 from Rattle.h2_core.specs.Connections use Split, ends_flag, setting
 from Rattle.h2_core.specs.Bits use bits, low_bits
+from Rattle.h2_core.specs.Messages use
+    agree_later, all, all_known, all_plain, decimal, is_name, is_value, length_in, name_octet, length_of, pseudos, rest_of,
+    small, value_octet, values
+from Rattle.h2_core.types use Absent, Several, Single
 from Rattle.h2_core.specs.Numbers use later_of, number_of
 from Rattle.h2_core.specs.Huffman use bytes_fed, coded, ones, start
 from Rattle.h2_core.specs.Blocks use AreShort, block, block_of, lines_of
@@ -11,8 +15,8 @@ from Rattle.h2_core.specs.Tables use all_sizes, evicted
 from RattleGenerated.Prelude use None, Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bool use eqb
 from native.List use drop, length
-from std.Bool use cond
-from std.List use List, [], ◌++◌
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
 
 abbrev pub huffman-decode {𝓁} : huffman-decode-given {𝓁, _}
 huffman-decode = record {
@@ -126,3 +130,61 @@ connection-put_fields = record {
 
 abbrev pub hpack-block-are_short {𝓁} : hpack-block-are_short-given {𝓁, _}
 hpack-block-are_short = record { loop-field = λ now. AreShort now.field-iterator → AreShort now.args.fields.now }
+
+-- ---- Messages: what is left gives the same as the whole
+
+abbrev pub message-is_name {𝓁} : message-is_name-given {𝓁, _}
+message-is_name = record {
+  loop-octet = λ now.
+      (now.is_right && all name_octet now.octet-iterator) ≡ is_name now.args.name.now;
+}
+
+abbrev pub message-is_value {𝓁} : message-is_value-given {𝓁, _}
+message-is_value = record {
+  loop-octet = λ now.
+      (now.is_right && all value_octet now.octet-iterator) ≡ is_value now.args.value.now;
+}
+
+abbrev pub message-number {𝓁} : message-number-given {𝓁, _}
+message-number = record {
+  loop-octet = λ now.
+      small (decimal now.number now.octet-iterator) ≡ length_of now.args.value.now;
+}
+
+abbrev pub message-check_rest {𝓁} : message-check_rest-given {𝓁, _}
+message-check_rest = record {
+  loop-field = λ now.
+      cond (all_plain now.field-iterator) (agree_later now.length (length_in now.field-iterator)) None
+      ≡ rest_of now.args.fields.now;
+}
+
+abbrev pub message-find {𝓁} : message-find-given {𝓁, _}
+message-find = record {
+  loop-field = λ now.
+      elim now.found [
+        | Absent ↦ values now.args.name.now now.args.fields.now ≡ values now.args.name.now now.field-iterator
+        | Single value ↦
+            values now.args.name.now now.args.fields.now ≡ value.now ∷ values now.args.name.now now.field-iterator
+        | Several ↦ 2 ≤ length (values now.args.name.now now.args.fields.now)
+      ];
+}
+
+abbrev pub message-count_pseudos {𝓁} : message-count_pseudos-given {𝓁, _}
+message-count_pseudos = record {
+  loop-count = λ now.
+      (now.count ≤ length now.args.fields.now)
+      × (pseudos now.args.fields.now ≡ now.count + pseudos (drop now.count now.args.fields.now));
+  loop-count-measure = λ now. length now.fields - now.count;
+}
+
+abbrev pub message-are_known {𝓁} : message-are_known-given {𝓁, _}
+message-are_known = record {
+  loop-field = λ now.
+      (now.are_right && all_known now.field-iterator) ≡ all_known now.args.fields.now;
+}
+
+abbrev pub message-check_trailers {𝓁} : message-check_trailers-given {𝓁, _}
+message-check_trailers = record {
+  loop-field = λ now.
+      (now.are_plain && all_plain now.field-iterator) ≡ all_plain now.args.fields.now;
+}
