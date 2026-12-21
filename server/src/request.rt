@@ -10,7 +10,7 @@ use crate::wakers::Wakers;
 use h2_core::hpack::table::Field;
 use std::future::poll_fn;
 use std::sync::Arc;
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::vec::Vec;
 
 /// The stream ended early, with this code (RFC 9113, 7): the client gave it up, or the connection is over.
@@ -112,17 +112,22 @@ impl Body {
     #[partial]
     #[unconfined]
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Reset> {
-        let half = &self.half;
-        poll_fn(move |context| {
-            let waker = context.waker().clone();
-            match half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.read(half.stream, waker, wakers) }) {
-                Part::Empty => Poll::Pending,
-                Part::Taken(part) => Poll::Ready(Ok(Some(part))),
-                Part::End => Poll::Ready(Ok(None)),
-                Part::Cut(code) => Poll::Ready(Err(Reset { code })),
-            }
-        })
-        .await
+        let body = &*self;
+        poll_fn(move |context| body.poll_next(context)).await
+    }
+
+    /// The same for a future that is written by hand. Only the last one that asked is woken.
+    #[partial]
+    #[unconfined]
+    pub fn poll_next(&self, context: &mut Context<'_>) -> Poll<Result<Option<Vec<u8>>, Reset>> {
+        let stream = self.half.stream;
+        let waker = context.waker().clone();
+        match self.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.read(stream, waker, wakers) }) {
+            Part::Empty => Poll::Pending,
+            Part::Taken(part) => Poll::Ready(Ok(Some(part))),
+            Part::End => Poll::Ready(Ok(None)),
+            Part::Cut(code) => Poll::Ready(Err(Reset { code })),
+        }
     }
 
     /// The fields after the body. There are none before its end.
@@ -173,7 +178,14 @@ impl Response {
     #[partial]
     #[unconfined]
     pub async fn canceled(&self) -> Reset {
-        self.writer.canceled().await
+        poll_fn(move |context| self.writer.poll_canceled(context)).await
+    }
+
+    /// The same for a future that is written by hand.
+    #[partial]
+    #[unconfined]
+    pub fn poll_canceled(&self, context: &mut Context<'_>) -> Poll<Reset> {
+        self.writer.poll_canceled(context)
     }
 }
 
@@ -189,6 +201,13 @@ impl ResponseBody {
     #[unconfined]
     pub async fn send(&mut self, bytes: &[u8]) -> Result<(), Reset> {
         self.writer.bytes(bytes, false).await
+    }
+
+    /// Sends the first of these bytes, and gives how many. This is for a future that is written by hand.
+    #[partial]
+    #[unconfined]
+    pub fn poll_send(&self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<Result<usize, Reset>> {
+        self.writer.poll_bytes(context, bytes, false)
     }
 
     /// Sends the last bytes.
@@ -221,7 +240,14 @@ impl ResponseBody {
     #[partial]
     #[unconfined]
     pub async fn canceled(&self) -> Reset {
-        self.writer.canceled().await
+        poll_fn(move |context| self.writer.poll_canceled(context)).await
+    }
+
+    /// The same for a future that is written by hand.
+    #[partial]
+    #[unconfined]
+    pub fn poll_canceled(&self, context: &mut Context<'_>) -> Poll<Reset> {
+        self.writer.poll_canceled(context)
     }
 }
 
@@ -243,20 +269,24 @@ impl Writer {
 
     #[partial]
     #[unconfined]
+    fn poll_bytes(&self, context: &mut Context<'_>, bytes: &[u8], ends: bool) -> Poll<Result<usize, Reset>> {
+        let stream = self.half.stream;
+        let waker = context.waker().clone();
+        match self.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.send_data(stream, bytes, ends, waker, wakers) }) {
+            Sent::Later => Poll::Pending,
+            Sent::Count(count) => Poll::Ready(Ok(count)),
+            Sent::Refused(code) => Poll::Ready(Err(Reset { code })),
+        }
+    }
+
+    #[partial]
+    #[unconfined]
     async fn bytes(&mut self, bytes: &[u8], ends: bool) -> Result<(), Reset> {
         let mut sent = 0;
         loop {
-            let half = &self.half;
+            let writer = &*self;
             let rest = &bytes[sent..];
-            let count = poll_fn(move |context| {
-                let waker = context.waker().clone();
-                match half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.send_data(half.stream, rest, ends, waker, wakers) }) {
-                    Sent::Later => Poll::Pending,
-                    Sent::Count(count) => Poll::Ready(Ok(count)),
-                    Sent::Refused(code) => Poll::Ready(Err(Reset { code })),
-                }
-            })
-            .await?;
+            let count = poll_fn(move |context| writer.poll_bytes(context, rest, ends)).await?;
             if count >= bytes.len() - sent {
                 return Ok(());
             }
@@ -266,16 +296,13 @@ impl Writer {
 
     #[partial]
     #[unconfined]
-    async fn canceled(&self) -> Reset {
-        let half = &self.half;
-        poll_fn(move |context| {
-            let waker = context.waker().clone();
-            match half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.wait_for_reset(half.stream, waker, wakers) }) {
-                Some(code) => Poll::Ready(Reset { code }),
-                None => Poll::Pending,
-            }
-        })
-        .await
+    fn poll_canceled(&self, context: &mut Context<'_>) -> Poll<Reset> {
+        let stream = self.half.stream;
+        let waker = context.waker().clone();
+        match self.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.wait_for_reset(stream, waker, wakers) }) {
+            Some(code) => Poll::Ready(Reset { code }),
+            None => Poll::Pending,
+        }
     }
 }
 
