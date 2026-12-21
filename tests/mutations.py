@@ -112,6 +112,10 @@ MUTATIONS = [
     ("trailers are given to another stream", "core/src/connection.rt", "Ok(Event::Trailers { stream, fields })", "Ok(Event::Trailers { stream: stream + 2, fields })"),
     ("a part of a block is lost", "core/src/connection.rt", "        if !is_whole {\n            self.pending = Some(pending);", "        if !is_whole {\n            pending.block = part.to_vec();\n            self.pending = Some(pending);"),
     ("a frame is taken by its payload's length", "core/src/connection.rt", "        (whole, self.take_or_end(", "        (whole - HEAD_LENGTH, self.take_or_end("),
+    ("a frame says that it's longer than it is", CONNECTION, "Head { length: payload.len() as u32, kind, flags, stream: 0 }.put(out);", "Head { length: payload.len() as u32 + 1, kind, flags, stream: 0 }.put(out);"),
+    ("the settings come before the preface", CONNECTION, "joined(&PREFACE, &connection.out)", "joined(&connection.out, &PREFACE)"),
+    ("a client's settings aren't sent", CONNECTION, "connection.out = joined(&PREFACE, &connection.out);", "connection.out = joined(&PREFACE, &PREFACE);"),
+    ("a GOAWAY loses its last word", CONNECTION, "    put_word(out, last);\n    put_word(out, code);", "    put_word(out, last);"),
 ]
 
 CRATES = {"core": "h2_core", "server": "rattle_h2"}

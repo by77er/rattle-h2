@@ -79,7 +79,7 @@ how often to try again is up to the program.
 - Rattle, its checker and its standard library, with what they rest on.
 - No axioms, no `unsafe`, and no clause that is skipped or only checked when it runs.
 - The specifications in `core/specs` and `server/specs` say what the RFCs say. They are there to be read. `tests/mutations.py`
-  breaks the code in 80 ways, and a proof refuses each.
+  breaks the code in 84 ways, and a proof refuses each.
 
 ## Not here
 
