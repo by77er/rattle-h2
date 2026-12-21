@@ -1,0 +1,19 @@
+//! What carries a connection's bytes.
+
+use std::io;
+use std::task::{Context, Poll};
+
+/// Something to read bytes from and write them to, such as a TCP socket.
+pub trait Transport {
+    /// Reads at least one byte, or none at the end.
+    #[partial]
+    #[unconfined]
+    fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>>
+        ensures { (count : ℕ) → result ≡ Ready (Ok count) → count ≤ length buffer.new };
+
+    /// Writes some of the bytes.
+    #[partial]
+    #[unconfined]
+    fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>>
+        ensures { (count : ℕ) → result ≡ Ready (Ok count) → count ≤ length bytes.now };
+}

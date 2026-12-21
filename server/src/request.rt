@@ -1,0 +1,271 @@
+//! A request and its response. Both bodies are streams, and either may go on after the other has ended.
+
+use crate::lock::Lock;
+use crate::mailbox::{Part, Sent, State, Wakers};
+use h2_core::hpack::table::Field;
+use std::future::poll_fn;
+use std::sync::Arc;
+use std::task::Poll;
+use std::vec::Vec;
+
+/// The stream ended early, with this code (RFC 9113, 7): the client gave it up, or the connection is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reset {
+    pub code: u32,
+}
+
+/// A stream that the program still holds one half of.
+#[derive(Drop)]
+struct Half {
+    stream: u32,
+    state: Arc<Lock<State>>,
+}
+
+impl Half {
+    /// Does some work under the lock, and then calls the wakers that it gives.
+    #[partial]
+    #[unconfined]
+    fn with<R: Drop, F: FnOnce(&mut State, &mut Wakers) -> R>(&self, work: F) -> R {
+        with(&self.state, work)
+    }
+}
+
+/// Does some work under the lock, and then calls the wakers that it gives.
+#[partial]
+#[unconfined]
+pub(crate) fn with<R: Drop, F: FnOnce(&mut State, &mut Wakers) -> R>(state: &Lock<State>, work: F) -> R {
+    let (result, wakers) = state.with(move |state| {
+        let mut wakers = Vec::new();
+        let result = work(state, &mut wakers);
+        (result, wakers)
+    });
+    for waker in wakers {
+        waker.wake();
+    }
+    result
+}
+
+/// A request's fields, the pseudo-header fields first.
+#[derive(Drop)]
+pub struct Request {
+    pub fields: Vec<Field>,
+}
+
+impl Request {
+    /// The value of the first field with this name, such as `:path`. Names are in lower case.
+    pub fn get(&self, name: &[u8]) -> Option<&[u8]> {
+        for field in &self.fields {
+            if field.name[..] == *name {
+                return Some(&field.value);
+            }
+        }
+        None
+    }
+}
+
+/// The body of a request. If it is dropped before its end, the rest is ignored.
+pub struct Body {
+    half: Half,
+    is_empty: bool,
+}
+
+impl Body {
+    /// Whether the request has said that it has none.
+    pub fn is_empty(&self) -> bool {
+        self.is_empty
+    }
+
+    /// Waits for the next bytes. It gives none at the end.
+    #[partial]
+    #[unconfined]
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Reset> {
+        let half = &self.half;
+        poll_fn(move |context| {
+            let waker = context.waker().clone();
+            match half.with(|state, wakers| state.read(half.stream, waker, wakers)) {
+                Part::Wait => Poll::Pending,
+                Part::Bytes(part) => Poll::Ready(Ok(Some(part))),
+                Part::End => Poll::Ready(Ok(None)),
+                Part::Reset(code) => Poll::Ready(Err(Reset { code })),
+            }
+        })
+        .await
+    }
+
+    /// The fields after the body. There are none before its end.
+    #[partial]
+    #[unconfined]
+    pub fn take_trailers(&mut self) -> Option<Vec<Field>> {
+        let stream = self.half.stream;
+        self.half.with(|state, _| state.take_trailers(stream))
+    }
+}
+
+impl Drop for Body {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        let stream = self.half.stream;
+        self.half.with(|state, wakers| state.stop_reading(stream, wakers));
+    }
+}
+
+/// The response to one request, before its fields are sent.
+///
+/// If it is dropped, the client gets an error.
+#[derive(Drop)]
+pub struct Response {
+    writer: Writer,
+}
+
+impl Response {
+    /// Sends the fields, of which the first has to be `:status`.
+    #[partial]
+    #[unconfined]
+    pub fn send(self, fields: &[Field]) -> Result<ResponseBody, Reset> {
+        self.writer.fields(fields, false)?;
+        Ok(ResponseBody { writer: self.writer })
+    }
+
+    /// Sends the fields of a response that has no body.
+    #[partial]
+    #[unconfined]
+    pub fn send_empty(mut self, fields: &[Field]) -> Result<(), Reset> {
+        self.writer.fields(fields, true)?;
+        self.writer.is_whole = true;
+        Ok(())
+    }
+
+    /// Waits until the client gives the request up, or the connection is over.
+    #[partial]
+    #[unconfined]
+    pub async fn canceled(&self) -> Reset {
+        self.writer.canceled().await
+    }
+}
+
+/// The body of a response. If it is dropped before `end`, the client gets an error.
+#[derive(Drop)]
+pub struct ResponseBody {
+    writer: Writer,
+}
+
+impl ResponseBody {
+    /// Sends all these bytes. It waits while the client doesn't take them.
+    #[partial]
+    #[unconfined]
+    pub async fn send(&mut self, bytes: &[u8]) -> Result<(), Reset> {
+        self.writer.bytes(bytes, false).await
+    }
+
+    /// Sends the last bytes.
+    #[partial]
+    #[unconfined]
+    pub async fn end(mut self, bytes: &[u8]) -> Result<(), Reset> {
+        self.writer.bytes(bytes, true).await?;
+        self.writer.is_whole = true;
+        Ok(())
+    }
+
+    /// Sends fields after the body, and ends it.
+    #[partial]
+    #[unconfined]
+    pub fn end_with(mut self, trailers: &[Field]) -> Result<(), Reset> {
+        self.writer.fields(trailers, true)?;
+        self.writer.is_whole = true;
+        Ok(())
+    }
+
+    /// Ends the stream with an error.
+    #[partial]
+    #[unconfined]
+    pub fn reset(self, code: u32) {
+        let stream = self.writer.half.stream;
+        self.writer.half.with(|state, wakers| state.reset(stream, code, wakers));
+    }
+
+    /// Waits until the client gives the request up, or the connection is over.
+    #[partial]
+    #[unconfined]
+    pub async fn canceled(&self) -> Reset {
+        self.writer.canceled().await
+    }
+}
+
+struct Writer {
+    half: Half,
+    is_whole: bool,
+}
+
+impl Writer {
+    #[partial]
+    #[unconfined]
+    fn fields(&self, fields: &[Field], ends: bool) -> Result<(), Reset> {
+        let stream = self.half.stream;
+        match self.half.with(|state, wakers| state.send_fields(stream, fields, ends, wakers)) {
+            Sent::Reset(code) => Err(Reset { code }),
+            _ => Ok(()),
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    async fn bytes(&mut self, bytes: &[u8], ends: bool) -> Result<(), Reset> {
+        let mut sent = 0;
+        loop {
+            let half = &self.half;
+            let rest = &bytes[sent..];
+            let count = poll_fn(move |context| {
+                let waker = context.waker().clone();
+                match half.with(|state, wakers| state.send_data(half.stream, rest, ends, waker, wakers)) {
+                    Sent::Wait => Poll::Pending,
+                    Sent::Bytes(count) => Poll::Ready(Ok(count)),
+                    Sent::Reset(code) => Poll::Ready(Err(Reset { code })),
+                }
+            })
+            .await?;
+            sent += count;
+            if sent >= bytes.len() {
+                return Ok(());
+            }
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    async fn canceled(&self) -> Reset {
+        let half = &self.half;
+        poll_fn(move |context| {
+            let waker = context.waker().clone();
+            match half.with(|state, wakers| state.wait_for_reset(half.stream, waker, wakers)) {
+                Some(code) => Poll::Ready(Reset { code }),
+                None => Poll::Pending,
+            }
+        })
+        .await
+    }
+}
+
+impl Drop for Writer {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        let stream = self.half.stream;
+        let is_whole = self.is_whole;
+        self.half.with(|state, wakers| state.stop_writing(stream, is_whole, wakers));
+    }
+}
+
+/// The parts of a new request.
+#[partial]
+#[unconfined]
+pub(crate) fn begin(
+    state: &Arc<Lock<State>>,
+    stream: u32,
+    fields: Vec<Field>,
+    ends: bool,
+) -> (Request, Body, Response) {
+    let body = Body { half: Half { stream, state: state.clone() }, is_empty: ends };
+    let writer = Writer { half: Half { stream, state: state.clone() }, is_whole: false };
+    (Request { fields }, body, Response { writer })
+}

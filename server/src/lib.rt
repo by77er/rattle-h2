@@ -1,0 +1,20 @@
+//! An HTTP/2 server (RFC 9113) over any transport.
+//!
+//! [`Server::accept`] gives the requests of one connection, and drives the connection while it waits. So call it again
+//! and again until it gives none, and answer each request in a task of its own.
+//!
+//! It is for connections that are known to be HTTP/2 from the start ("prior knowledge"). TLS isn't here.
+
+#![targets("x86_64-linux")]
+
+mod lock;
+mod mailbox;
+pub mod request;
+pub mod server;
+pub mod transport;
+
+pub use h2_core::fault;
+pub use h2_core::hpack::table::Field;
+pub use request::{Body, Request, Reset, Response, ResponseBody};
+pub use server::{Control, Error, Server};
+pub use transport::Transport;

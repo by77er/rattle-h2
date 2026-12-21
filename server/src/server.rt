@@ -1,0 +1,200 @@
+//! One connection of a server.
+
+use crate::lock::Lock;
+use crate::mailbox::{State, Step};
+use crate::request::{self, Body, Request, Response, with};
+use crate::transport::Transport;
+use h2_core::fault::{CANCEL, NO_ERROR};
+use std::future::poll_fn;
+use std::io;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::vec::Vec;
+
+/// How a connection ended, if not by the client's wish.
+#[derive(Debug, Drop)]
+pub enum Error {
+    Io(io::Error),
+    /// The client broke the protocol, and has been told so with this code (RFC 9113, 7).
+    Protocol(u32),
+}
+
+/// How much is read at once.
+const CHUNK: usize = 16_384;
+
+/// One connection.
+pub struct Server<T: Transport + Drop> {
+    transport: T,
+    state: Arc<Lock<State>>,
+    input: Vec<u8>,
+    /// How much of `input` has been taken.
+    used: usize,
+    output: Vec<u8>,
+    /// How much of `output` has been written.
+    written: usize,
+    over: Option<u32>,
+}
+
+/// Lets others end a connection in good order, and tells it that time has passed.
+#[derive(Clone, Drop)]
+pub struct Control {
+    state: Arc<Lock<State>>,
+}
+
+impl Control {
+    /// Takes no more requests, and ends once those that there are have been answered.
+    #[partial]
+    #[unconfined]
+    pub fn leave(&self) {
+        with(&self.state, |state, wakers| state.leave(wakers));
+    }
+
+    /// Lets this many more requests be given up early. A client that gives up more than 200 loses its connection, so a
+    /// server for long connections calls this from time to time.
+    #[partial]
+    #[unconfined]
+    pub fn forgive(&self, count: u32) {
+        with(&self.state, |state, _| state.forgive(count));
+    }
+}
+
+impl<T: Transport + Drop> Server<T> {
+    /// A server for a client that has just connected.
+    pub fn new(transport: T) -> Server<T> {
+        Server {
+            transport,
+            state: Arc::new(Lock::new(State::new())),
+            input: Vec::new(),
+            used: 0,
+            output: Vec::new(),
+            written: 0,
+            over: None,
+        }
+    }
+
+    pub fn control(&self) -> Control {
+        Control { state: self.state.clone() }
+    }
+
+    /// Waits for the next request. It gives none once the connection is over.
+    ///
+    /// It also moves the bytes of all requests, so call it again as soon as it has given one.
+    #[partial]
+    #[unconfined]
+    pub async fn accept(&mut self) -> Option<Result<(Request, Body, Response), Error>> {
+        poll_fn(move |context| self.poll(context)).await
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<Option<Result<(Request, Body, Response), Error>>> {
+        loop {
+            let is_written = match self.flush(context) {
+                Poll::Ready(Err(error)) => return Poll::Ready(Some(Err(self.lose(error)))),
+                Poll::Ready(Ok(())) => true,
+                Poll::Pending => false,
+            };
+            if let Some(code) = self.over {
+                if !is_written {
+                    return Poll::Pending;
+                }
+                if code == NO_ERROR {
+                    return Poll::Ready(None);
+                }
+                self.over = Some(NO_ERROR);
+                return Poll::Ready(Some(Err(Error::Protocol(code))));
+            }
+            if is_written && self.state.with(|state| state.is_done()) {
+                self.over = Some(NO_ERROR);
+                continue;
+            }
+            let state = &self.state;
+            let input = &self.input[self.used..];
+            let (used, step) = with(state, |state, wakers| state.step(input, wakers));
+            self.used += used;
+            match step {
+                Step::Again => {}
+                Step::Full if is_written => {}
+                Step::Full => return Poll::Pending,
+                Step::Request { stream, fields, ends } => {
+                    return Poll::Ready(Some(Ok(request::begin(&self.state, stream, fields, ends))));
+                }
+                Step::Over { code } => self.over = Some(code),
+                Step::Wait => match self.fill(context) {
+                    Poll::Ready(Ok(0)) => {
+                        with(&self.state, |state, wakers| state.end(CANCEL, wakers));
+                        self.over = Some(NO_ERROR);
+                    }
+                    Poll::Ready(Ok(_)) => {}
+                    Poll::Ready(Err(error)) => return Poll::Ready(Some(Err(self.lose(error)))),
+                    Poll::Pending => {
+                        let waker = context.waker().clone();
+                        if with(&self.state, |state, wakers| state.wait_for_output(waker, wakers)) {
+                            return Poll::Pending;
+                        }
+                        if !is_written {
+                            return Poll::Pending;
+                        }
+                    }
+                },
+            }
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    fn lose(&mut self, error: io::Error) -> Error {
+        with(&self.state, |state, wakers| state.end(CANCEL, wakers));
+        self.over = Some(NO_ERROR);
+        self.output.clear();
+        self.written = 0;
+        Error::Io(error)
+    }
+
+    /// Writes all that there is to send.
+    #[partial]
+    #[unconfined]
+    fn flush(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        loop {
+            if self.written >= self.output.len() {
+                self.written = 0;
+                self.output = with(&self.state, |state, wakers| state.take_output(wakers));
+                if self.output.len() == 0 {
+                    return Poll::Ready(Ok(()));
+                }
+            }
+            match self.transport.poll_write(context, &self.output[self.written..]) {
+                Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero))),
+                Poll::Ready(Ok(count)) => self.written += count,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+
+    /// Reads more input after what there is.
+    #[partial]
+    #[unconfined]
+    fn fill(&mut self, context: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        self.input.drain(..self.used);
+        self.used = 0;
+        let length = self.input.len();
+        self.input.resize(length + CHUNK, 0);
+        let result = self.transport.poll_read(context, &mut self.input[length..]);
+        let count = match &result {
+            Poll::Ready(Ok(count)) => *count,
+            _ => 0,
+        };
+        self.input.truncate(length + count);
+        result
+    }
+}
+
+/// The requests that are still being answered can't go on.
+impl<T: Transport + Drop> Drop for Server<T> {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        with(&self.state, |state, wakers| state.end(CANCEL, wakers));
+    }
+}

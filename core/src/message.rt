@@ -1,0 +1,126 @@
+//! What the fields of a request have to be (RFC 9113, 8.2 and 8.3).
+
+use crate::hpack::table::Field;
+use std::vec::Vec;
+
+/// Whether an octet can be in a field's name: those of a token (RFC 9110, 5.6.2), without upper case.
+fn is_name_octet(octet: u8) -> bool {
+    matches!(octet, b'a'..=b'z' | b'0'..=b'9' | b'!' | b'#'..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'^'..=b'`' | b'|' | b'~')
+}
+
+fn is_name(name: &[u8]) -> bool {
+    for &octet in name {
+        if !is_name_octet(octet) {
+            return false;
+        }
+    }
+    name.len() > 0
+}
+
+/// Whether it has no NUL, CR or LF, and no space at an end.
+fn is_value(value: &[u8]) -> bool {
+    for &octet in value {
+        if octet == 0 || octet == b'\n' || octet == b'\r' {
+            return false;
+        }
+    }
+    value.len() == 0 || !is_space(value[0]) && !is_space(value[value.len() - 1])
+}
+
+fn is_space(octet: u8) -> bool {
+    octet == b' ' || octet == b'\t'
+}
+
+/// Whether it's a field that only has a meaning for one connection of HTTP/1 (8.2.2).
+fn is_of_connection(field: &Field) -> bool {
+    let name = &field.name[..];
+    name == b"connection"
+        || name == b"proxy-connection"
+        || name == b"keep-alive"
+        || name == b"transfer-encoding"
+        || name == b"upgrade"
+        || name == b"te" && &field.value[..] != b"trailers"
+}
+
+/// Whether a field that isn't a pseudo-header field may be in a message.
+fn is_plain(field: &Field) -> bool {
+    is_name(&field.name) && is_value(&field.value) && !is_of_connection(field)
+}
+
+/// The value of a `content-length`, if it's a number.
+fn number(value: &[u8]) -> Option<u64> {
+    let mut number = 0u64;
+    for &octet in value {
+        if octet < b'0' || octet > b'9' {
+            return None;
+        }
+        number = number.checked_mul(10)?.checked_add((octet - b'0') as u64)?;
+    }
+    if value.len() == 0 { None } else { Some(number) }
+}
+
+/// What a request's fields say about the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// The length of the body, if it's given.
+    pub length: Option<u64>,
+}
+
+/// Looks at the fields of a request. It gives none if they are malformed.
+pub fn check_request(fields: &[Field]) -> Option<Shape> {
+    let mut method: Option<&[u8]> = None;
+    let mut scheme = false;
+    let mut path: Option<&[u8]> = None;
+    let mut authority = false;
+    let mut plain = false;
+    let mut length = None;
+    for field in fields {
+        let name = &field.name[..];
+        if name.len() > 0 && name[0] == b':' {
+            if plain || !is_value(&field.value) {
+                return None;
+            }
+            if name == b":method" && method.is_none() {
+                method = Some(&field.value[..]);
+            } else if name == b":scheme" && !scheme {
+                scheme = true;
+            } else if name == b":path" && path.is_none() {
+                path = Some(&field.value[..]);
+            } else if name == b":authority" && !authority {
+                authority = true;
+            } else {
+                return None;
+            }
+        } else {
+            plain = true;
+            if !is_plain(field) {
+                return None;
+            }
+            if name == b"content-length" {
+                let given = number(&field.value)?;
+                if let Some(earlier) = length && earlier != given {
+                    return None;
+                }
+                length = Some(given);
+            }
+        }
+    }
+    let method = method?;
+    // CONNECT has only an authority (8.5).
+    let is_whole = if method == b"CONNECT" {
+        authority && !scheme && path.is_none()
+    } else {
+        scheme && path.is_some_and(|path| path.len() > 0)
+    };
+    if method.len() > 0 && is_whole { Some(Shape { length }) } else { None }
+}
+
+/// Whether these can be the trailers of a request. They have no pseudo-header fields.
+pub fn check_trailers(fields: &[Field]) -> bool {
+    for field in fields {
+        if !is_plain(field) {
+            return false;
+        }
+    }
+    true
+}

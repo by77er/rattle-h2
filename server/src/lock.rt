@@ -1,0 +1,47 @@
+//! The only lock of a connection.
+
+ghost { from RattleDescriptions.Calls use ThisCall, panic };
+ghost { from RattleOwnership.References use MutValue };
+
+use std::cell::HasKey;
+use std::sync::KeyedMutex;
+
+/// A lock whose holder is sure to give it back.
+///
+/// `with` asks for a proof that the work ends, whatever call it is part of. Work that waits for a lock or calls a
+/// waker has no such proof. So a thread never holds two of these, and never keeps one for good.
+#[derive(Drop)]
+#[keyed_by(HasKey)]
+pub(crate) struct Lock<T: HasKey> {
+    pub(crate) value: KeyedMutex<T>,
+}
+
+impl<T: HasKey> Lock<T> {
+    pub(crate) fn new(value: T) -> Lock<T>
+        ensures { result.value.first ≡ value }
+    {
+        Lock { value: KeyedMutex::new(value) }
+    }
+
+    #[partial]
+    pub(crate) fn with<R, F: FnOnce(&mut T) -> R>(&self, work: F) -> R
+        requires allowed {
+            (value : MutValue T) → T-HasKey.key value.old ≡ T-HasKey.key self.now.value.first → F-FnOnce.pre work value
+        }
+        requires keeps_key {
+            (value : MutValue T) (output : R) → T-HasKey.key value.old ≡ T-HasKey.key self.now.value.first
+            → F-FnOnce.post work value output → T-HasKey.key value.new ≡ T-HasKey.key value.old
+        }
+        requires ends { (call : ThisCall) (value : MutValue T) → F-FnOnce.call_once-total_if call work value }
+        requires never_panics {
+            (call : ThisCall) (value : MutValue T) → F-FnOnce.call_once-allows call work value panic → ⊥
+        }
+        ensures ran {
+            (value : MutValue T) × (T-HasKey.key value.old ≡ T-HasKey.key self.now.value.first)
+            × F-FnOnce.post work value result
+        }
+        panics_only_if { ⊥ }
+    {
+        self.value.with(work)
+    }
+}

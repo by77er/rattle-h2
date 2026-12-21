@@ -1,0 +1,99 @@
+//! One stream: its state, its windows, and how much of the body is still to come.
+
+use crate::fault::{FLOW_CONTROL_ERROR, Fault, PROTOCOL_ERROR};
+use crate::flow::Window;
+use crate::phase::{self, Act, Phase};
+
+/// How much of a request's body the server takes before the program has consumed any of it.
+pub const START: u32 = 65_535;
+
+/// What a peer may still send, which this side gives back in larger pieces.
+#[derive(Clone, Copy, Debug, Drop)]
+pub struct Credit {
+    /// What the peer may send now.
+    left: u32,
+    /// What the program has consumed, and the peer hasn't been told of.
+    owed: u32,
+    most: u32,
+    ghost small: { left + owed ≤ most },
+}
+
+impl Credit {
+    pub const fn new(most: u32) -> Credit
+        requires { most ≤ 2147483647 }
+        ensures { (result.left ≡ most) × (result.owed ≡ 0) × (result.most ≡ most) }
+    {
+        Credit { left: most, owed: 0, most }
+    }
+
+    /// Bytes from the peer. It is false if the peer may not send as many.
+    pub fn take(&mut self, count: u32) -> bool {
+        if count > self.left {
+            return false;
+        }
+        self.left -= count;
+        true
+    }
+
+    /// Bytes that the program has consumed. It gives what a WINDOW_UPDATE frame should say now, or 0.
+    pub fn consume(&mut self, count: usize) -> u32 {
+        let waiting = self.most - self.left - self.owed;
+        let count = if count < waiting as usize { count as u32 } else { waiting };
+        self.owed += count;
+        if self.owed < self.most / 2 {
+            return 0;
+        }
+        let by = self.owed;
+        self.left += by;
+        self.owed = 0;
+        by
+    }
+}
+
+#[derive(Drop)]
+pub struct Stream {
+    pub id: u32,
+    pub phase: Phase,
+    pub window: Window,
+    pub credit: Credit,
+    /// The bytes of the body that are still to come, if the request has a `content-length`.
+    pub missing: Option<u64>,
+}
+
+impl Stream {
+    /// Takes the frame's bytes off the length that the request has given, and checks the end (8.1.1).
+    fn count(&mut self, count: usize, ends: bool) -> bool {
+        match self.missing {
+            None => true,
+            Some(missing) => {
+                if count as u64 > missing {
+                    return false;
+                }
+                self.missing = Some(missing - count as u64);
+                !ends || missing == count as u64
+            }
+        }
+    }
+
+    /// A DATA frame from the client. `whole` is its length with the padding.
+    pub fn take_data(&mut self, whole: u32, count: usize, ends: bool) -> Result<(), Fault> {
+        self.phase = phase::receive(self.phase, Act::Content(ends), self.id)?;
+        if !self.credit.take(whole) {
+            return Err(Fault::OfStream(self.id, FLOW_CONTROL_ERROR));
+        }
+        if !self.count(count, ends) {
+            return Err(Fault::OfStream(self.id, PROTOCOL_ERROR));
+        }
+        Ok(())
+    }
+
+    /// Trailers from the client.
+    pub fn take_trailers(&mut self, ends: bool) -> Result<(), Fault> {
+        self.phase = phase::receive(self.phase, Act::Fields(ends), self.id)?;
+        // Only the last fields can come after the first.
+        if !ends || !self.count(0, true) {
+            return Err(Fault::OfStream(self.id, PROTOCOL_ERROR));
+        }
+        Ok(())
+    }
+}

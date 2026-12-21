@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "hello",
+    o3 = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//server:rattle_h2",
+        "@rattle//library/std",
+        "@rattle_async//runtime:rattle_async",
+    ],
+)

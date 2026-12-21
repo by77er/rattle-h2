@@ -34,6 +34,7 @@ impl Field {
 }
 
 /// The dynamic table, with the oldest field first.
+#[derive(Drop)]
 pub struct Table {
     fields: Vec<Field>,
     size: usize,

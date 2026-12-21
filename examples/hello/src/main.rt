@@ -1,0 +1,104 @@
+//! A server of a few small pages, on 127.0.0.1 at port 7008. Try `curl --http2-prior-knowledge http://127.0.0.1:7008/`.
+//!
+//! - `/` says hello.
+//! - `/echo` sends back the body of the request while it comes, and then its trailers.
+//! - `/large` sends 16 MiB.
+//! - `/slow` answers after a second.
+
+#![targets("x86_64-linux")]
+
+use rattle_async::net::TcpStream;
+use rattle_async::{Handle, Runtime};
+use rattle_h2::{Body, Field, Request, Reset, Response, Server, Transport};
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::println;
+use std::task::{Context, Poll};
+use std::time::Duration;
+use std::vec::Vec;
+
+#[derive(Drop)]
+struct Socket(TcpStream);
+
+impl Transport for Socket {
+    #[partial]
+    #[unconfined]
+    fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_read(context, buffer)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_write(context, bytes)
+    }
+}
+
+fn field(name: &[u8], value: &[u8]) -> Field {
+    Field { name: name.to_vec(), value: value.to_vec() }
+}
+
+#[partial]
+#[unconfined]
+async fn answer(handle: Handle, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
+    let ok = [field(b":status", b"200"), field(b"content-type", b"text/plain")];
+    match request.get(b":path") {
+        Some(b"/") => response.send(&ok)?.end(b"Hello from Rattle!\n").await,
+        Some(b"/echo") => {
+            let mut out = response.send(&ok)?;
+            while let Some(part) = body.next().await? {
+                out.send(&part).await?;
+            }
+            match body.take_trailers() {
+                Some(trailers) => out.end_with(&trailers),
+                None => out.end(b"").await,
+            }
+        }
+        Some(b"/large") => {
+            let mut out = response.send(&ok)?;
+            let part = [b'x'; 16384];
+            for _ in 0..1024 {
+                out.send(&part).await?;
+            }
+            out.end(b"").await
+        }
+        Some(b"/slow") => {
+            handle.sleep(Duration::from_secs(1)).await;
+            response.send(&ok)?.end(b"At last.\n").await
+        }
+        _ => response.send_empty(&[field(b":status", b"404")]),
+    }
+}
+
+#[partial]
+#[unconfined]
+async fn talk(handle: Handle, stream: TcpStream) {
+    let mut server = Server::new(Socket(stream));
+    while let Some(Ok((request, body, response))) = server.accept().await {
+        let _task = handle.spawn(answer(handle.clone(), request, body, response));
+    }
+}
+
+#[partial]
+#[unconfined]
+async fn serve(handle: Handle) -> io::Result<()> {
+    let mut listener = handle.listen(SocketAddr::from((Ipv4Addr::LOCALHOST, 7008)))?;
+    println!("listening on 127.0.0.1:7008");
+    loop {
+        let (stream, _address) = listener.accept().await?;
+        let _task = handle.spawn(talk(handle.clone(), stream));
+    }
+}
+
+#[partial]
+#[unconfined]
+fn main() {
+    let Ok(runtime) = Runtime::new(4) else {
+        println!("can't start the runtime");
+        return;
+    };
+    let handle = runtime.handle().clone();
+    if let Ok(Err(error)) = runtime.run(serve(handle)) {
+        println!("{error}");
+    }
+}
