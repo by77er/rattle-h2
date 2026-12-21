@@ -1,6 +1,6 @@
 # What is proved
 
-`bazel build //core:h2_core //server:rattle_h2` checks every proof here. "Proved" means for whatever bytes a client sends, and
+`bazel build //core:h2_core //server:rattle_h2` checks every proof here. "Proved" means for whatever bytes the peer sends, and
 whatever order things happen in. "Tested" means that `tests/all.sh` tried it.
 
 The crate `h2_core` has the rules of the protocol. It does no input or output: bytes go in, events and bytes come out. The crate
@@ -24,14 +24,35 @@ The crate `h2_core` has the rules of the protocol. It does no input or output: b
 | The body that a program reads is what came for its own request: all of it, in order, and once. | Proved | `Delivers`, `Reads` | |
 | Once the connection is over, no request waits for it, or can begin to. | Proved | `IsOver` | |
 | A waiting request is woken when something comes for it. | **Tested** | `tests/client.py`, `tests/fuzz.py` | See below |
-| What a request says about itself is well formed (8.2, 8.3). | **Tested** | h2spec, on `message.rt` | |
+| The fields of a request, a response or trailers are taken exactly if the RFC allows them: names, values, pseudo-header fields, lengths that agree (8.2, 8.3). | Proved, for the checks and for the events that come of them | `request_of`, `response_of`, `all_plain` in `Messages.antt`; `Says` | That `Messages.antt` says what the RFC says |
+| A body is as long as its `content-length`. | **Tested** | h2spec, `tests/fuzz_client.py` | |
 | It works with others' programs. | **Tested** | curl, the `h2` library for Python, h2load, h2spec | |
+
+## The client's side
+
+The same connection can be a client's, and all of the above holds for it too. The part that runs on sockets isn't there yet; the
+program in `examples/plain` uses the core on a blocking socket, for the tests.
+
+| Property | Status | Where |
+| --- | --- | --- |
+| Each request gets an odd number of its own, above all earlier ones, also after resets. | Proved | `NumbersRise` |
+| No request goes out while as many are open as the server's last settings allow, or 100. | Proved | `Opened`, and `setting` for what the settings say |
+| After a GOAWAY no request goes out on this connection. | Proved | `NoneAfterLeaving` |
+| A GOAWAY ends the requests above its number, which may be sent again, and no other. | Proved | `Says (Leaving …)` |
+| A request gets one response at most. What it is told before belongs to responses with a status below 200. | Proved | `AnsweredOnce`, `Says` |
+| No body and no trailers are given for a request before its response. | Proved | `AnswerComesFirst` |
+| A response, a body or an end is for the request whose stream it came on, and changes no other. An answer to a request that wasn't made ends the connection. | Proved | `Says` |
+| What the program is told is what the server sent, and no request is sent again that the server has done something with. | **Tested** | `tests/fuzz_client.py`, against the `h2` library for Python |
+| It works with others' servers. | **Tested** | `nghttpd` and `nginx`, with limits on streams, early closes, uploads, trailers |
+
+A hostile server is bounded by the limits below. A server that refuses each request doesn't end the connection by that alone, so
+how often to try again is up to the program.
 
 ## Attacks
 
 | Attack | Limit | Status |
 | --- | --- | --- |
-| Rapid reset | 200 streams may end early, and one more for each request that ends well or that the program forgives. Then the connection ends. | Proved: `EndsEarlyBounded` |
+| Rapid reset of a server | 200 streams may end early, and one more for each request that ends well or that the program forgives. Then the connection ends. | Proved: `EndsEarlyBounded` |
 | Too many streams | 100 open at once; 256 requests that the program still holds | Proved: invariants of `Connection` and `Boxes` |
 | CONTINUATION flood | 64 frames and 64 KiB for one header block | Proved: invariant of `Pending` |
 | HPACK bomb | The sizes of a block's fields add up to 64 KiB at most, and the dynamic table to 4 KiB. | Proved: `StaysInBudget`, invariant of `Table` |
@@ -46,8 +67,6 @@ The crate `h2_core` has the rules of the protocol. It does no input or output: b
 - **That waiting tasks are woken.** The proofs say what is there for each request, and that nobody can wait on a connection
   that is over. They don't say that the waker which was kept is the one that is called. The code takes it in the same step
   that adds something to wait for. The fuzzer found a mistake of this kind, before `IsOver` was stated.
-- **That a malformed request is always refused.** `message.rt` is proved to end and not to panic. That its checks are those
-  of the RFC is only tested.
 - **The async functions around the lock** in `request.rt` and `server.rt` are proved to stay in bounds. That they
   call the shared state in the right order is tested. They may panic if the program's own waker does.
 - **Memory in all.** Each limit above is proved, but not one number for the whole process. In a fuzzing run of 31,000 connections it was 17 MiB at most.
@@ -58,10 +77,10 @@ The crate `h2_core` has the rules of the protocol. It does no input or output: b
 - Rattle, its checker and its standard library, with what they rest on.
 - No axioms, no `unsafe`, and no clause that is skipped or only checked when it runs.
 - The specifications in `core/specs` and `server/specs` say what the RFCs say. They are there to be read. `tests/mutations.py`
-  breaks the code in 39 ways, and a proof refuses each.
+  breaks the code in 70 ways, and a proof refuses each.
 
 ## Not here
 
 TLS, so clients have to know that it is HTTP/2 ("prior knowledge"). The upgrade from HTTP/1.1, which RFC 9113 has dropped. Server
-push. Priorities are read and ignored. h2spec, written for the older RFC 7540, has two cases that want an error for a stream
+push: a client turns it off, and a push then ends the connection. Priorities are read and ignored. h2spec, written for the older RFC 7540, has two cases that want an error for a stream
 that depends on itself; RFC 9113 has dropped that rule.

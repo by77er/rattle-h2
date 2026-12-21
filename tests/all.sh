@@ -5,14 +5,16 @@
 # tests/mutations.py is apart, since it takes a quarter of an hour.
 set -e
 cd "$(dirname "$0")/.."
-nice bazel build //core:h2_core //server:rattle_h2 //examples/hello:hello
+nice bazel build //core:h2_core //server:rattle_h2 //examples/hello:hello //examples/plain:plain
 bazel-bin/examples/hello/hello & server=$!
 trap 'kill $server' EXIT
 sleep 0.5
+bazel-bin/examples/plain/plain 7008 200 GET / 0 POST /echo 100000 GET /large 0 | grep -c ^done | grep -qx 600 && echo "ok our client"
 curl -sS -m 5 --http2-prior-knowledge http://127.0.0.1:7008/ | grep -q "Hello from Rattle!" && echo "ok curl"
 if [ -n "$H2SPEC" ]; then tests/conformance.sh "$H2SPEC"; fi
 if [ -n "$WHEELS" ]; then
     export PYTHONPATH=$(ls "$WHEELS"/*.whl | paste -sd:)
     tests/client.py 7008
     tests/fuzz.py 7008 40 $server "$RANDOM"
+    tests/fuzz_client.py bazel-bin/examples/plain/plain 40 "$RANDOM"
 fi
