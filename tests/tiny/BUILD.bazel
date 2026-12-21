@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "tiny",
+    # Only for tests.
+    proved = False,
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "@rattle_transport//transport:rattle_transport",
+    ],
+)

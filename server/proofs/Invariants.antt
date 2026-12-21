@@ -1,13 +1,14 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rattle_h2.crate.given use
-    request-impl-Writer-bytes-given, server-impl-Server-T-poll-given,
+    request-impl-Writer-bytes-given, drive-impl-Drive-T-poll-given,
     boxes-impl-Boxes-end-given, boxes-impl-Boxes-has-given, boxes-impl-Boxes-take-given,
-    boxes-impl-Boxes-wake_writers-given
-from Rattle.rattle_h2.specs.Boxes use AllOver, SameBut, box_at, kept
-from Rattle.rattle_h2.crate.contracts use server-impl-Server-T-poll-contract
+    boxes-impl-Boxes-refuse-given, boxes-impl-Boxes-wake_writers-given,
+    openers-impl-Openers-remove-given, openers-impl-Openers-wait-given, openers-impl-Openers-wake_all-given
+from Rattle.rattle_h2.specs.Boxes use AllOver, Refused, SameBut, box_at, kept
+from Rattle.rattle_h2.crate.contracts use drive-impl-Drive-T-poll-contract
 from Rattle.std.contracts use sync-keyed_mutex-KeyedMutex-read-Hidden
-from RattleGenerated.Prelude use ℕ, ◌-◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use ℕ, ◌-◌, ◌≡◌, ◌≤◌, ⊤
 from native.List use drop, length, take
 
 abbrev pub boxes-impl-Boxes-has {𝓁} : boxes-impl-Boxes-has-given {𝓁, _}
@@ -45,10 +46,29 @@ boxes-impl-Boxes-end = record {
 abbrev pub request-impl-Writer-bytes {𝓁} : request-impl-Writer-bytes-given {𝓁, _}
 request-impl-Writer-bytes = record { loop-count = λ now. now.sent ≤ length now.args.bytes.now }
 
-abbrev pub server-impl-Server-T-poll {𝓁}
+abbrev pub drive-impl-Drive-T-poll {𝓁}
     : ⦃the-sync-keyed_mutex-KeyedMutex-read : sync-keyed_mutex-KeyedMutex-read-Hidden {𝓁}⦄
-    → (generics : (server-impl-Server-T-poll-contract {𝓁}).Generics) → server-impl-Server-T-poll-given {𝓁, _} generics
-server-impl-Server-T-poll generics = record {
+    → (generics : (drive-impl-Drive-T-poll-contract {𝓁}).Generics) → drive-impl-Drive-T-poll-given {𝓁, _} generics
+drive-impl-Drive-T-poll generics = record {
   loop-self = λ now.
       (now.self.old.used ≤ length now.self.old.input) × (now.self.old.written ≤ length now.self.old.output);
 }
+
+abbrev pub boxes-impl-Boxes-refuse {𝓁} : boxes-impl-Boxes-refuse-given {𝓁, _}
+boxes-impl-Boxes-refuse = record {
+  loop-place = λ now.
+      (kept now.self.old.list ≡ kept now.args.self.old.list) × (now.place ≤ length now.self.old.list)
+      × ((stream : ℕ) → stream ≤ now.args.last
+        → SameBut (box_at now.args.self.old.list stream) (box_at now.self.old.list stream))
+      × Refused now.args.last (take now.place now.self.old.list);
+  loop-place-measure = λ now. length now.self.list - now.place;
+}
+
+abbrev pub openers-impl-Openers-wait {𝓁} : openers-impl-Openers-wait-given {𝓁, _}
+openers-impl-Openers-wait = record { loop-place = λ now. ⊤; loop-place-measure = λ now. length now.self.list - now.place }
+
+abbrev pub openers-impl-Openers-remove {𝓁} : openers-impl-Openers-remove-given {𝓁, _}
+openers-impl-Openers-remove = record { loop-place = λ now. ⊤; loop-place-measure = λ now. length now.self.list - now.place }
+
+abbrev pub openers-impl-Openers-wake_all {𝓁} : openers-impl-Openers-wake_all-given {𝓁, _}
+openers-impl-Openers-wake_all = record { loop-self = λ now. ⊤; loop-self-measure = λ now. length now.self.list }

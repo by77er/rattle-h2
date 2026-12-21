@@ -1,6 +1,6 @@
 -- The requests, as a list and as what is there for each stream.
 from Prim.Native.Nat use suc, zero
-from Rattle.rattle_h2.specs.Boxes use AllOver, Distinct, SameBut, box_at, kept
+from Rattle.rattle_h2.specs.Boxes use AllOver, Distinct, Refused, SameBut, box_at, kept
 from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox
 from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
 from native.Bool use eqb
@@ -114,3 +114,11 @@ pub take_all : (list : List Mailbox) (count : ℕ) → length list ≤ count →
 take_all [] count all = grind
 take_all (_ ∷ list) zero all = absurd (grind only all)
 take_all (_ ∷ list) (suc count) all = grind (take_all list count (grind only all))
+
+pub one_more_refused : (last : ℕ) (list : List Mailbox) (place : ℕ) (one : Mailbox) → place < length list
+    → (last < one.stream → one.reset ≡ Some 7) → Refused last (take place list) → Refused last (take (place + 1) (set list place one))
+unfolding Refused
+one_more_refused last [] place one inside told so_far = grind (inside)
+one_more_refused last (_ ∷ list) zero one inside told so_far = grind (told)
+one_more_refused last (_ ∷ list) (suc place) one inside told so_far =
+    grind (one_more_refused last list place one (grind (inside)) told so_far.1, so_far)

@@ -1,25 +1,30 @@
-//! What has come for the requests that are being answered.
+//! What has come for the requests that are going on.
 
-ghost { from Rattle.rattle_h2.specs.Boxes use AllOver, Distinct, SameBut, box_at, kept };
+ghost { from Rattle.rattle_h2.specs.Boxes use AllOver, Distinct, Refused, SameBut, box_at, kept };
 ghost { from native.List use take };
 
 use crate::wakers::Wakers;
+use h2_core::fault::REFUSED_STREAM;
 use h2_core::hpack::table::Field;
 use std::task::Waker;
 use std::vec::Vec;
 
-/// How many requests may be answered at once. That is more than the streams that may be open, since the program may
-/// still be at work on some that the client has given up.
+/// How many requests may go on at once. That is more than the streams that may be open, since the program may
+/// still be at work on some that the other end has given up.
 pub(crate) const MOST: usize = 256;
 
 /// What has come for one request, and who waits for more.
 #[derive(Drop)]
 pub(crate) struct Mailbox {
     pub(crate) stream: u32,
+    /// The fields of a response, until the program takes them. A server's has none.
+    pub(crate) head: Option<Vec<Field>>,
+    /// Whether those have come.
+    pub(crate) is_answered: bool,
     /// The part of the body that the program hasn't taken.
     pub(crate) body: Vec<u8>,
     pub(crate) trailers: Option<Vec<Field>>,
-    /// Whether the client has sent all.
+    /// Whether the other end has sent all.
     pub(crate) has_ended: bool,
     /// The code with which the stream ended early.
     pub(crate) reset: Option<u32>,
@@ -29,6 +34,32 @@ pub(crate) struct Mailbox {
     /// Whether the program still has its half for the body, and its half for the response.
     pub(crate) is_read: bool,
     pub(crate) is_written: bool,
+}
+
+impl Mailbox {
+    #[total]
+    #[never_panics]
+    pub(crate) fn new(stream: u32, has_ended: bool) -> Mailbox
+        ensures {
+            (result.stream ≡ stream) × (result.has_ended ≡ has_ended) × (result.body ≡ []) × (result.trailers ≡ None)
+            × (result.reset ≡ None) × (result.head ≡ None) × (result.is_answered ≡ false)
+        }
+    {
+        Mailbox {
+            stream,
+            head: None,
+            is_answered: false,
+            body: Vec::new(),
+            trailers: None,
+            has_ended,
+            reset: None,
+            reader: None,
+            writer: None,
+            canceler: None,
+            is_read: true,
+            is_written: true,
+        }
+    }
 }
 
 /// At most one for each stream.
@@ -59,6 +90,7 @@ impl Boxes {
     #[never_panics]
     pub(crate) fn has(&self, stream: u32) -> bool
         ensures { result ≡ false → box_at self.now.list stream ≡ None }
+        ensures there { result ≡ true → box_at self.now.list stream ≡ None → ⊥ }
     {
         let mut place = 0;
         while place < self.list.len() {
@@ -159,6 +191,39 @@ impl Boxes {
         let mut place = 0;
         while place < self.list.len() {
             self.end_at(place, code, wakers);
+            place += 1;
+        }
+    }
+
+    /// If the stream is above `last`, tells its request that the server has done nothing with it.
+    #[total]
+    #[never_panics]
+    fn refuse_at(&mut self, place: usize, last: u32, wakers: &mut Wakers)
+        requires { place < length self.old.list }
+        ensures kept { (kept self.new.list ≡ kept self.old.list) × (length self.new.list ≡ length self.old.list) }
+        ensures same { (stream : ℕ) → stream ≤ last → SameBut (box_at self.old.list stream) (box_at self.new.list stream) }
+        ensures refused { Refused last (take place self.old.list) → Refused last (take (place + 1) self.new.list) }
+    {
+        let one = &mut self.list[place];
+        if one.stream > last {
+            one.reset = Some(REFUSED_STREAM);
+            wakers.take(&mut one.reader);
+            wakers.take(&mut one.writer);
+            wakers.take(&mut one.canceler);
+        }
+    }
+
+    /// The same for all streams above `last`.
+    #[total]
+    #[never_panics]
+    pub(crate) fn refuse(&mut self, last: u32, wakers: &mut Wakers)
+        ensures kept { kept self.new.list ≡ kept self.old.list }
+        ensures same { (stream : ℕ) → stream ≤ last → SameBut (box_at self.old.list stream) (box_at self.new.list stream) }
+        ensures refused { Refused last self.new.list }
+    {
+        let mut place = 0;
+        while place < self.list.len() {
+            self.refuse_at(place, last, wakers);
             place += 1;
         }
     }

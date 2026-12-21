@@ -1,6 +1,6 @@
--- What the server keeps for the requests that are being answered, seen as what is there for each stream.
+-- What a connection keeps for the requests that are going on, seen as what is there for each stream.
 from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox
-from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌≡◌, ⊤
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌<◌, ◌≡◌, ⊤
 from native.Bool use eqb
 from native.List use length
 from std.Bool use cond
@@ -25,8 +25,14 @@ SameBut None new = new ≡ None
 SameBut (Some old) new =
     (one : Mailbox) × (new ≡ Some one) × (one.stream ≡ old.stream) × (one.body ≡ old.body)
     × (one.trailers ≡ old.trailers) × (one.has_ended ≡ old.has_ended) × (one.reset ≡ old.reset)
+    × (one.head ≡ old.head) × (one.is_answered ≡ old.is_answered)
 
 -- Every request has been told that its stream is over.
 unfoldable pub AllOver : List Mailbox → Type 0
 AllOver [] = ⊤
 AllOver (one ∷ later) = (one.reset ≡ None → ⊥) × AllOver later
+
+-- Every request on a stream above this one has been told that the server did nothing with it.
+unfoldable pub Refused : (last : ℕ) → List Mailbox → Type 0
+Refused _ [] = ⊤
+Refused last (one ∷ later) = (last < one.stream → one.reset ≡ Some 7) × Refused last later

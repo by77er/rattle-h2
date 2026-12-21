@@ -1,0 +1,104 @@
+//! The smallest runtime that does: a thread for each task, which asks again after a millisecond at the latest.
+//!
+//! It shows that the library needs no particular one.
+
+#![targets("x86_64-linux")]
+
+use rattle_transport::Transport;
+use std::future::Future;
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
+
+#[derive(Drop)]
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    #[partial]
+    #[unconfined]
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Runs a future on this thread.
+#[partial]
+#[unconfined]
+pub fn run<F: Future + Drop>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        thread::park_timeout(Duration::from_millis(1));
+    }
+}
+
+/// The same, but it gives the future up after this time.
+#[partial]
+#[unconfined]
+pub fn run_for<F: Future + Drop>(time: Duration, future: F) -> Option<F::Output> {
+    let start = Instant::now();
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return Some(output);
+        }
+        if start.elapsed() >= time {
+            return None;
+        }
+        thread::park_timeout(Duration::from_millis(1));
+    }
+}
+
+#[derive(Drop)]
+pub struct Socket(TcpStream);
+
+impl Socket {
+    /// Connects to a port of this computer.
+    #[unconfined]
+    pub fn connect(port: u16) -> io::Result<Socket> {
+        let stream = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+        stream.set_nonblocking(true)?;
+        Ok(Socket(stream))
+    }
+}
+
+/// `run` asks again soon, so nobody has to be woken.
+fn later<R: Drop>(result: io::Result<R>) -> Poll<io::Result<R>> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock || error.kind() == io::ErrorKind::Interrupted => Poll::Pending,
+        other => Poll::Ready(other),
+    }
+}
+
+impl Transport for Socket {
+    #[partial]
+    #[unconfined]
+    fn poll_read(&mut self, _context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        later(self.0.read(buffer))
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_write(&mut self, _context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        later(self.0.write(bytes))
+    }
+
+    fn poll_flush(&mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_close(&mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(self.0.shutdown(Shutdown::Write))
+    }
+}

@@ -1,15 +1,16 @@
-//! What a connection shares with the requests that are being answered.
+//! What a connection shares with the requests that are going on.
 
 ghost { from Rattle.h2_core.specs.Connections use Sent, SentData, Took, carried, held };
 ghost { from Rattle.h2_core.specs.Streams use at };
 ghost { from Rattle.h2_core.types use Bytes, Fields, Over, Request, connection-Connection as Connection, connection-Event as Event, hpack-table-Field as Field };
-ghost { from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox, Count, Done, Later };
+ghost { from Rattle.rattle_h2.types use boxes-Mailbox as Mailbox, Closed, Count, Done, Later };
 ghost { from std.List use List };
 ghost { from Rattle.rattle_h2.specs.Boxes use AllOver, box_at, kept };
-ghost { from Rattle.rattle_h2.specs.States use Delivers, IsOver, OnlyBox, Reads };
+ghost { from Rattle.rattle_h2.specs.States use Begins, Delivers, Heads, IsOver, OnlyBox, Reads };
 ghost { from native.Bool use eqb };
 
 use crate::boxes::{self, Boxes, Mailbox};
+use crate::openers::Openers;
 use crate::wakers::Wakers;
 use h2_core::connection::{Connection, Event};
 use h2_core::fault::{CANCEL, INTERNAL_ERROR, NO_ERROR, REFUSED_STREAM};
@@ -27,7 +28,12 @@ pub(crate) struct State {
     boxes: Boxes,
     /// The task that drives the connection.
     driver: Option<Waker>,
-    /// The program holds no more than the client was allowed to send, which is 1 MiB for all requests together.
+    is_client: bool,
+    /// Those who wait to send a request.
+    openers: Openers,
+    /// Whether the connection has ended.
+    is_over: bool,
+    /// The program holds no more than the other end was allowed to send, which is 1 MiB for all requests together.
     ghost held: { kept boxes.list ≤ held core.credit },
 }
 
@@ -42,7 +48,7 @@ impl HasKey for State {
 pub(crate) enum Step {
     /// Read more first.
     Wait,
-    /// Wait until the client has taken more of what it asked for.
+    /// Wait until the other end has taken more of what it asked for.
     Full,
     Again,
     Request { stream: u32, fields: Vec<Field>, ends: bool },
@@ -58,6 +64,26 @@ pub(crate) enum Part {
     /// All bytes have been taken.
     End,
     Cut(u32),
+}
+
+/// What a client's program gets when it asks for the response's fields.
+#[derive(Drop)]
+pub(crate) enum Head {
+    Waits,
+    Came { fields: Vec<Field>, ends: bool },
+    Never(u32),
+}
+
+/// What came of an attempt to send a request.
+#[derive(Clone, Copy, Drop)]
+pub(crate) enum Begun {
+    /// Not now. This is the place in the queue.
+    Queued(u64),
+    Stream(u32),
+    /// The connection takes no more requests.
+    Closed,
+    /// The fields aren't those of a request.
+    Wrong,
 }
 
 /// What came of an attempt to send.
@@ -87,7 +113,19 @@ impl State {
     #[total]
     #[never_panics]
     pub(crate) fn new() -> State {
-        State { core: Connection::new(), boxes: Boxes::new(), driver: None }
+        State::with(Connection::new(), false)
+    }
+
+    #[total]
+    #[never_panics]
+    pub(crate) fn client() -> State {
+        State::with(Connection::client(), true)
+    }
+
+    #[total]
+    #[never_panics]
+    fn with(core: Connection, is_client: bool) -> State {
+        State { core, boxes: Boxes::new(), driver: None, is_client, openers: Openers::new(), is_over: false }
     }
 
     // ---- For the task that drives the connection
@@ -108,7 +146,9 @@ impl State {
             return (0, Step::Full);
         }
         let (used, event) = self.core.step(input);
-        (used, self.deliver(event, wakers))
+        let step = self.deliver(event, wakers);
+        self.wake_opener(wakers);
+        (used, step)
     }
 
     /// Puts what has come where its request finds it.
@@ -120,12 +160,27 @@ impl State {
         ensures over {
             (code : ℕ) → result ≡ Done code
             → (event ≡ Over code) × (self.new.core ≡ self.old.core) × AllOver self.new.boxes.list
+            × (self.new.openers.list ≡ []) × (self.new.is_over ≡ true)
         }
     {
         match event {
             Event::Wait => Step::Wait,
-            // The last three only come to a client.
-            Event::Nothing | Event::Response { .. } | Event::Interim { .. } | Event::Leaving { .. } => Step::Again,
+            // A client leaves early responses such as 103 out.
+            Event::Nothing | Event::Interim { .. } => Step::Again,
+            Event::Response { stream, fields, ends } => {
+                if let Some(mut one) = self.boxes.take(stream) {
+                    one.head = Some(fields);
+                    one.is_answered = true;
+                    one.has_ended = ends;
+                    wakers.take(&mut one.reader);
+                    self.boxes.put(one);
+                }
+                Step::Again
+            }
+            Event::Leaving { last, .. } => {
+                self.boxes.refuse(last, wakers);
+                Step::Again
+            }
             Event::Request { stream, fields, ends } => self.begin(stream, fields, ends),
             Event::Bytes { stream, bytes, ends } => {
                 self.add_bytes(stream, bytes, ends, wakers);
@@ -154,6 +209,8 @@ impl State {
             }
             Event::Over { code } => {
                 self.boxes.end(code, wakers);
+                self.is_over = true;
+                self.openers.wake_all(wakers);
                 Step::Done { code }
             }
         }
@@ -169,18 +226,7 @@ impl State {
             self.core.reset(stream, REFUSED_STREAM);
             return Step::Again;
         }
-        self.boxes.put(Mailbox {
-            stream,
-            body: Vec::new(),
-            trailers: None,
-            has_ended: ends,
-            reset: None,
-            reader: None,
-            writer: None,
-            canceler: None,
-            is_read: true,
-            is_written: true,
-        });
+        self.boxes.put(Mailbox::new(stream, ends));
         Step::Request { stream, fields, ends }
     }
 
@@ -212,6 +258,8 @@ impl State {
     {
         self.core.close(code);
         self.boxes.end(code, wakers);
+        self.is_over = true;
+        self.openers.wake_all(wakers);
     }
 
     /// Takes what is to be sent.
@@ -221,7 +269,9 @@ impl State {
         if self.core.output_len() >= MOST_OUTPUT {
             self.boxes.wake_writers(wakers);
         }
-        self.core.take_output()
+        let output = self.core.take_output();
+        self.wake_opener(wakers);
+        output
     }
 
     /// Keeps the waker of the driving task, unless there is something to send. It gives back the one it had.
@@ -238,6 +288,7 @@ impl State {
     pub(crate) fn leave(&mut self, wakers: &mut Wakers) {
         self.core.leave();
         wakers.take(&mut self.driver);
+        self.wake_opener(wakers);
     }
 
     #[total]
@@ -253,7 +304,115 @@ impl State {
         self.core.is_leaving() && self.core.open_streams() == 0
     }
 
-    // ---- For the programs that answer requests
+    // ---- For a client's program
+
+    /// Wakes the first that waits to send a request, if it can, or all if none ever can.
+    #[total]
+    #[never_panics]
+    fn wake_opener(&mut self, wakers: &mut Wakers)
+        ensures {
+            (self.new.core ≡ self.old.core) × (self.new.boxes ≡ self.old.boxes) × (self.new.is_over ≡ self.old.is_over)
+            × (self.old.openers.list ≡ [] → self.new.openers.list ≡ [])
+        }
+    {
+        if self.is_over || !self.core.takes_requests() {
+            self.openers.wake_all(wakers);
+        } else if self.has_place() {
+            self.openers.wake_one(wakers);
+        }
+    }
+
+    #[total]
+    #[never_panics]
+    pub(crate) fn is_over(&self) -> bool
+        ensures { result ≡ self.now.is_over }
+    {
+        self.is_over
+    }
+
+    /// Whether another request can be sent now.
+    #[total]
+    #[never_panics]
+    fn has_place(&self) -> bool
+        ensures { result ≡ true → length self.now.boxes.list < 256 }
+    {
+        self.core.can_open() && self.boxes.len() < boxes::MOST && self.core.output_len() < MOST_OUTPUT
+    }
+
+    /// Sends a request's fields on a new stream. If that can't be now, it keeps the waker, in a queue.
+    #[total]
+    #[never_panics]
+    pub(crate) fn open(&mut self, fields: &[Field], ends: bool, ticket: Option<u64>, waker: Waker, wakers: &mut Wakers) -> Begun
+        ensures { Begins result fields.now ends self.old self.new }
+        ensures over { self.old.is_over ≡ true → result ≡ Closed }
+    {
+        if self.is_over || !self.core.takes_requests() {
+            wakers.add(waker);
+            return Begun::Closed;
+        }
+        if !self.has_place() {
+            return Begun::Queued(self.openers.wait(ticket, waker, wakers));
+        }
+        wakers.add(waker);
+        let Some(stream) = self.core.open(fields, ends) else {
+            return Begun::Wrong;
+        };
+        if self.boxes.has(stream) {
+            // It can't be, since each number is new.
+            self.core.reset(stream, INTERNAL_ERROR);
+            return Begun::Closed;
+        }
+        self.boxes.put(Mailbox::new(stream, false));
+        wakers.take(&mut self.driver);
+        Begun::Stream(stream)
+    }
+
+    /// A future that waited to send a request, or was woken for that, is gone or done. The next can try.
+    #[total]
+    #[never_panics]
+    pub(crate) fn leave_queue(&mut self, ticket: u64, wakers: &mut Wakers) {
+        self.openers.remove(ticket, wakers);
+        self.wake_opener(wakers);
+    }
+
+    /// The fields of the response. If they haven't come, it keeps the waker.
+    #[total]
+    #[never_panics]
+    pub(crate) fn take_head(&mut self, stream: u32, waker: Waker, wakers: &mut Wakers) -> Head
+        ensures { Heads stream result self.old.boxes.list self.new.boxes.list }
+    {
+        let Some(mut one) = self.boxes.take(stream) else {
+            wakers.add(waker);
+            return Head::Never(CANCEL);
+        };
+        let head = match one.head.take() {
+            Some(fields) => {
+                wakers.add(waker);
+                // It may have ended since, with more after the head.
+                let ends = one.has_ended && one.body.is_empty() && one.trailers.is_none();
+                Head::Came { fields, ends }
+            }
+            None => match one.reset {
+                Some(code) => {
+                    wakers.add(waker);
+                    Head::Never(code)
+                }
+                None if one.is_answered => {
+                    wakers.add(waker);
+                    Head::Never(CANCEL)
+                }
+                None => {
+                    wakers.take(&mut one.reader);
+                    one.reader = Some(waker);
+                    Head::Waits
+                }
+            },
+        };
+        self.boxes.put(one);
+        head
+    }
+
+    // ---- For the programs of both sides
 
     /// All of the body that has come. If there is none yet, it keeps the waker.
     #[total]
@@ -328,6 +487,7 @@ impl State {
             return Sent::Refused(self.reset_code(stream));
         }
         wakers.take(&mut self.driver);
+        self.wake_opener(wakers);
         Sent::Count(0)
     }
 
@@ -352,6 +512,7 @@ impl State {
                 Some(count) if count > 0 || data.len() == 0 => {
                     wakers.take(&mut self.driver);
                     wakers.add(waker);
+                    self.wake_opener(wakers);
                     return Sent::Count(count);
                 }
                 Some(_) => {}
@@ -370,7 +531,7 @@ impl State {
         Sent::Later
     }
 
-    /// Waits for the client to give the request up.
+    /// Waits for the other end to give the request up.
     #[total]
     #[never_panics]
     pub(crate) fn wait_for_reset(&mut self, stream: u32, waker: Waker, wakers: &mut Wakers) -> Option<u32>
@@ -398,6 +559,7 @@ impl State {
         ensures { OnlyBox stream self.old.boxes.list self.new.boxes.list }
     {
         self.core.reset(stream, code);
+        self.wake_opener(wakers);
         wakers.take(&mut self.driver);
         if let Some(mut one) = self.boxes.take(stream) {
             if one.reset.is_none() {
@@ -408,7 +570,8 @@ impl State {
         }
     }
 
-    /// The program no longer reads the body. What still comes of it is dropped.
+    /// The program no longer reads the body. A server drops what still comes of it. A client gives the request up, unless
+    /// all has come.
     #[total]
     #[never_panics]
     pub(crate) fn stop_reading(&mut self, stream: u32, wakers: &mut Wakers)
@@ -417,6 +580,12 @@ impl State {
         if let Some(mut one) = self.boxes.take(stream) {
             self.core.consumed(stream, one.body.len());
             one.body = Vec::new();
+            if self.is_client && !one.has_ended && one.reset.is_none() {
+                self.core.reset(stream, CANCEL);
+                one.reset = Some(CANCEL);
+                wakers.take(&mut one.writer);
+                wakers.take(&mut one.canceler);
+            }
             one.is_read = false;
             wakers.take(&mut one.reader);
             wakers.take(&mut self.driver);
@@ -426,16 +595,21 @@ impl State {
                 wake_all(&mut one, wakers);
             }
         }
+        self.wake_opener(wakers);
     }
 
-    /// The program no longer answers. A response that isn't whole is cut off, so that the client can tell.
+    /// The program sends no more. A message that isn't whole is cut off, so that the other end can tell.
     #[total]
     #[never_panics]
     pub(crate) fn stop_writing(&mut self, stream: u32, is_whole: bool, wakers: &mut Wakers)
         ensures { OnlyBox stream self.old.boxes.list self.new.boxes.list }
     {
-        // The rest of the request is of no use to anyone (RFC 9113, 8.1).
-        self.reset(stream, if is_whole { NO_ERROR } else { INTERNAL_ERROR }, wakers);
+        if !is_whole {
+            self.reset(stream, if self.is_client { CANCEL } else { INTERNAL_ERROR }, wakers);
+        } else if !self.is_client {
+            // The rest of the request is of no use to anyone (RFC 9113, 8.1).
+            self.reset(stream, NO_ERROR, wakers);
+        }
         if let Some(mut one) = self.boxes.take(stream) {
             one.is_written = false;
             if one.is_read {
@@ -444,5 +618,6 @@ impl State {
                 wake_all(&mut one, wakers);
             }
         }
+        self.wake_opener(wakers);
     }
 }

@@ -1,21 +1,23 @@
--- What a connection shares with the requests that are being answered.
-from Rattle.h2_core.specs.Connections use SameWindow, Says, Took, carried, held
+-- What a connection shares with the requests that are going on.
+from Rattle.h2_core.specs.Connections use Opened, SameWindow, Says, Took, carried, held
+from Rattle.h2_core.specs.Items use Adds, fields_item
 from Rattle.h2_core.specs.Streams use OnlyAt, phase_in
 from Rattle.h2_core.types use
-    Bytes, Gone, Over, Request, Trailers, connection-Connection as Connection, connection-Event as Event,
+    Bytes, Gone, Leaving, Over, Request, Response, Trailers, connection-Connection as Connection, connection-Event as Event,
     hpack-table-Field as Field
-from Rattle.rattle_h2.specs.Boxes use AllOver, SameBut, box_at, kept
+from Rattle.rattle_h2.specs.Boxes use AllOver, Refused, SameBut, box_at, kept
 from Rattle.rattle_h2.types use
-    End, boxes-Mailbox as Mailbox, mailbox-Part as Part, mailbox-State as State, Cut, Empty, Taken
-from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌≡◌, ◌⊎◌, ⊤
-from std.Bool use false, true
+    End, boxes-Mailbox as Mailbox, mailbox-Part as Part, mailbox-State as State, mailbox-Head as Head, mailbox-Begun as Begun, Cut, Empty, Taken,
+    Came, Closed, Never, Waits, Stream
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌
 
 -- Nothing about any other request has changed.
 abbrev pub OnlyBox : (id : ℕ) → (old new : List Mailbox) → Type 0
 OnlyBox id old new = (other : ℕ) → (other ≡ id → ⊥) → box_at new other ≡ box_at old other
 
--- What an event from the client does to the requests. What comes for one is added after what it had.
+-- What an event from the other end does to the requests. What comes for one is added after what it had.
 abbrev pub Delivers : Event → (old new : List Mailbox) → Type 0
 Delivers (Request id fields ends) old new =
     OnlyBox id old new
@@ -37,6 +39,12 @@ Delivers (Gone id code) old new =
     × ((one : Mailbox) → box_at old id ≡ Some one
       → (now : Mailbox) × (box_at new id ≡ Some now) × (now.body ≡ one.body) × (now.has_ended ≡ one.has_ended)
         × (now.reset ≡ Some code))
+Delivers (Response id fields ends) old new =
+    OnlyBox id old new
+    × ((one : Mailbox) → box_at old id ≡ Some one
+      → (now : Mailbox) × (box_at new id ≡ Some now) × (now.body ≡ one.body) × (now.has_ended ≡ ends)
+        × (now.head ≡ Some fields) × (now.is_answered ≡ true))
+Delivers (Leaving last code) old new = Refused last new × ((id : ℕ) → id ≤ last → SameBut (box_at old id) (box_at new id))
 Delivers (Over code) old new = ⊤
 Delivers _ old new = (id : ℕ) → SameBut (box_at old id) (box_at new id)
 
@@ -53,7 +61,39 @@ Reads id part old new =
         | Empty ↦ (one : Mailbox) × (box_at old id ≡ Some one) × (one.body ≡ []) × (one.has_ended ≡ false) × (one.reset ≡ None)
       ]
 
+-- What a client's program is told of the response's fields: those that had come for its stream.
+abbrev pub Heads : (id : ℕ) → Head → (old new : List Mailbox) → Type 0
+Heads id head old new =
+    OnlyBox id old new
+    × elim head [
+        | Came fields ends ↦ (one now : Mailbox) × (box_at old id ≡ Some one) × (box_at new id ≡ Some now)
+            × (one.head ≡ Some fields) × (now.head ≡ None) × (now.body ≡ one.body)
+            -- `ends`: nothing came after the head, and nothing will.
+            × (ends ≡ true → (one.has_ended ≡ true) × (one.body ≡ []) × (one.trailers ≡ None))
+            × (one.has_ended ≡ true → one.body ≡ [] → one.trailers ≡ None → ends ≡ true)
+            × (now.has_ended ≡ one.has_ended) × (now.trailers ≡ one.trailers) × (now.reset ≡ one.reset)
+        | Never code ↦ (one : Mailbox) → box_at old id ≡ Some one
+            → (one.head ≡ None) × ((one.reset ≡ Some code) ⊎ (one.is_answered ≡ true))
+        | Waits ↦ (one : Mailbox) × (box_at old id ≡ Some one) × (one.head ≡ None) × (one.reset ≡ None)
+            × (one.is_answered ≡ false)
+      ]
+
+-- What an attempt to send a request does. A new one gets a stream and a place of its own.
+abbrev pub Begins : Begun → (fields : List Field) → (ends : Bool) → (old new : State) → Type 0
+Begins (Stream id) fields ends old new =
+    Opened id ends old.core new.core × Adds (fields_item id fields ends) old.core.out new.core.out
+    × (box_at old.boxes.list id ≡ None) × OnlyBox id old.boxes.list new.boxes.list
+    × ((one : Mailbox) × (box_at new.boxes.list id ≡ Some one) × (one.body ≡ []) × (one.head ≡ None)
+      × (one.is_answered ≡ false) × (one.reset ≡ None) × (one.has_ended ≡ false))
+Begins Closed fields ends old new =
+    (new.boxes ≡ old.boxes)
+    -- A new stream has never had a place yet. If it had one, the request would be given up.
+    × ((new.core ≡ old.core) ⊎ ((id : ℕ) × (old.core.streams.last < id) × (box_at old.boxes.list id ≡ None → ⊥)))
+Begins _ fields ends old new = (new.boxes ≡ old.boxes) × (new.core ≡ old.core)
+
 -- The connection is over: no stream is open, and every request has been told. By `Reads`, by the clause `waits` of
--- `send_data` and by that of `wait_for_reset`, nobody waits on it any more, or can begin to.
+-- `send_data`, by `Heads`, by the clause `over` of `open` and by the clause of `wait_for_reset`, nobody waits on it any
+-- more, or can begin to.
 abbrev pub IsOver : State → Type 0
-IsOver state = (state.core.streams.list ≡ []) × AllOver state.boxes.list
+IsOver state =
+    (state.core.streams.list ≡ []) × AllOver state.boxes.list × (state.openers.list ≡ []) × (state.is_over ≡ true)

@@ -6,5 +6,6 @@ rattle_library(
     deps = [
         "//core:h2_core",
         "@rattle//library/std",
+        "@rattle_transport//transport:rattle_transport",
     ],
 )

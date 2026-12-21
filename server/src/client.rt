@@ -1,0 +1,218 @@
+//! A client's side of one connection.
+
+use crate::drive::{Drive, Error};
+use crate::lock::Lock;
+use crate::mailbox::{Begun, Head, State};
+use crate::request::{Body, BodyWriter, Half, Reset, Writer, find, with};
+use rattle_transport::Transport;
+use h2_core::hpack::table::Field;
+use std::future::{Future, poll_fn};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::vec::Vec;
+
+/// A client for a server that has just been connected to. Nothing moves until the connection runs, in a task of its own.
+pub fn connect<T: Transport + Drop>(transport: T) -> (Requests, Connection<T>) {
+    let drive = Drive::new(transport, State::client());
+    let requests = Requests { door: Arc::new(Door { state: drive.state.clone() }) };
+    (requests, Connection { drive })
+}
+
+/// What moves the bytes of one connection.
+#[derive(Drop)]
+pub struct Connection<T: Transport + Drop> {
+    drive: Drive<T>,
+}
+
+impl<T: Transport + Drop> Connection<T> {
+    /// Moves the bytes of all requests. It ends in good order once the last [`Requests`] is dropped and those that were
+    /// sent have their answers, or once the server ends the connection.
+    #[partial]
+    #[unconfined]
+    pub async fn run(mut self) -> Result<(), Error> {
+        let connection = &mut self;
+        poll_fn(move |context| connection.poll_run(context)).await
+    }
+
+    /// The same for a future that is written by hand.
+    #[partial]
+    #[unconfined]
+    pub fn poll_run(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        loop {
+            match self.drive.poll(context) {
+                // A server that sends requests breaks the protocol, and the core never gives one to a client.
+                Poll::Ready(Some(Ok(_))) => {}
+                Poll::Ready(Some(Err(error))) => return Poll::Ready(Err(error)),
+                Poll::Ready(None) => return Poll::Ready(Ok(())),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+/// The last one to go closes the connection for new requests.
+struct Door {
+    state: Arc<Lock<State>>,
+}
+
+impl Drop for Door {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.leave(wakers) });
+    }
+}
+
+/// Sends requests on one connection. Clones share it, and can be used at the same time.
+#[derive(Clone, Drop)]
+pub struct Requests {
+    door: Arc<Door>,
+}
+
+/// Why a request wasn't sent. The server knows nothing of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotSent {
+    /// The connection is over, or takes no more requests. Another one may do.
+    Closed,
+    /// The fields aren't those of a request.
+    Wrong,
+}
+
+impl Requests {
+    /// Sends a request's fields: `:method`, `:scheme`, `:path` and `:authority` first, and then others. The body follows
+    /// through the writer. It waits while the server allows no more requests.
+    #[partial]
+    #[unconfined]
+    pub async fn send(&self, fields: &[Field]) -> Result<(Answer, BodyWriter), NotSent> {
+        let mut opening = self.open();
+        let opening = &mut opening;
+        let stream = poll_fn(move |context| opening.poll(context, fields, false)).await?;
+        let writer = Writer { half: self.half(stream), is_whole: false };
+        Ok((self.answer(stream), BodyWriter { writer }))
+    }
+
+    /// Sends a request that has no body.
+    #[partial]
+    #[unconfined]
+    pub async fn send_empty(&self, fields: &[Field]) -> Result<Answer, NotSent> {
+        let mut opening = self.open();
+        let opening = &mut opening;
+        let stream = poll_fn(move |context| opening.poll(context, fields, true)).await?;
+        // This half of the stream has ended already.
+        drop(Writer { half: self.half(stream), is_whole: true });
+        Ok(self.answer(stream))
+    }
+
+    /// Takes no more requests. Those that were sent go on.
+    #[partial]
+    #[unconfined]
+    pub fn leave(&self) {
+        with(&self.door.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.leave(wakers) });
+    }
+
+    /// Whether the connection is over, so that nothing more comes for any request.
+    #[partial]
+    #[unconfined]
+    pub fn is_over(&self) -> bool {
+        with(&self.door.state, |state, _| total_if { ⊤ } panics_only_if { ⊥ } { state.is_over() })
+    }
+
+    fn open(&self) -> Opening {
+        Opening { door: self.door.clone(), ticket: None }
+    }
+
+    fn half(&self, stream: u32) -> Half {
+        Half { stream, state: self.door.state.clone() }
+    }
+
+    fn answer(&self, stream: u32) -> Answer {
+        Answer { body: Body { half: self.half(stream), is_empty: false } }
+    }
+}
+
+/// A request that isn't sent yet, with its place in the queue if it has one.
+struct Opening {
+    door: Arc<Door>,
+    ticket: Option<u64>,
+}
+
+impl Opening {
+    #[partial]
+    #[unconfined]
+    fn poll(&mut self, context: &mut Context<'_>, fields: &[Field], ends: bool) -> Poll<Result<u32, NotSent>> {
+        let ticket = self.ticket;
+        let waker = context.waker().clone();
+        match with(&self.door.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.open(fields, ends, ticket, waker, wakers) }) {
+            Begun::Queued(ticket) => {
+                self.ticket = Some(ticket);
+                Poll::Pending
+            }
+            Begun::Stream(stream) => Poll::Ready(Ok(stream)),
+            Begun::Closed => Poll::Ready(Err(NotSent::Closed)),
+            Begun::Wrong => Poll::Ready(Err(NotSent::Wrong)),
+        }
+    }
+}
+
+/// Whether it was sent or given up: the next in the queue can try.
+impl Drop for Opening {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket {
+            with(&self.door.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.leave_queue(ticket, wakers) });
+        }
+    }
+}
+
+/// A response's fields, `:status` first.
+#[derive(Drop)]
+pub struct Response {
+    pub fields: Vec<Field>,
+}
+
+impl Response {
+    /// The value of the first field with this name. Names are in lower case.
+    pub fn get(&self, name: &[u8]) -> Option<&[u8]> {
+        find(&self.fields, name)
+    }
+}
+
+/// The response that is to come. If it is dropped, the request is given up.
+///
+/// If it ends with `REFUSED_STREAM`, the server has done nothing with the request, so it may be sent again.
+#[derive(Drop)]
+pub struct Answer {
+    body: Body,
+}
+
+impl Answer {
+    /// Waits for the response's fields. Those with a status from 100 to 199 are left out.
+    #[partial]
+    #[unconfined]
+    pub async fn response(mut self) -> Result<(Response, Body), Reset> {
+        let answer = &mut self;
+        let response = poll_fn(move |context| answer.poll_response(context)).await?;
+        Ok((response, self.body))
+    }
+
+    /// The same for a future that is written by hand. The body is there after that.
+    #[partial]
+    #[unconfined]
+    pub fn poll_response(&mut self, context: &mut Context<'_>) -> Poll<Result<Response, Reset>> {
+        let stream = self.body.half.stream;
+        let waker = context.waker().clone();
+        match self.body.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.take_head(stream, waker, wakers) }) {
+            Head::Waits => Poll::Pending,
+            Head::Came { fields, ends } => {
+                self.body.is_empty = ends;
+                Poll::Ready(Ok(Response { fields }))
+            }
+            Head::Never(code) => Poll::Ready(Err(Reset { code })),
+        }
+    }
+
+    pub fn into_body(self) -> Body {
+        self.body
+    }
+}

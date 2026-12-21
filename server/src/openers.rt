@@ -1,0 +1,84 @@
+//! Who waits to send a request, while the server allows no more.
+
+use crate::wakers::Wakers;
+use std::task::Waker;
+use std::vec::Vec;
+
+#[derive(Drop)]
+struct Opener {
+    ticket: u64,
+    waker: Waker,
+}
+
+/// The first of them has waited the longest.
+#[derive(Drop)]
+pub(crate) struct Openers {
+    list: Vec<Opener>,
+    next: u64,
+}
+
+impl Openers {
+    #[total]
+    #[never_panics]
+    pub(crate) fn new() -> Openers
+        ensures { result.list ≡ [] }
+    {
+        Openers { list: Vec::new(), next: 0 }
+    }
+
+    /// Waits, in the place that it has if it has waited before. It gives a ticket for that place.
+    #[total]
+    #[never_panics]
+    pub(crate) fn wait(&mut self, ticket: Option<u64>, waker: Waker, wakers: &mut Wakers) -> u64 {
+        if let Some(ticket) = ticket {
+            let mut place = 0;
+            while place < self.list.len() {
+                if self.list[place].ticket == ticket {
+                    wakers.add(std::mem::replace(&mut self.list[place].waker, waker));
+                    return ticket;
+                }
+                place += 1;
+            }
+        }
+        let ticket = self.next;
+        self.next = self.next.wrapping_add(1);
+        self.list.push(Opener { ticket, waker });
+        ticket
+    }
+
+    /// Gives a place up.
+    #[total]
+    #[never_panics]
+    pub(crate) fn remove(&mut self, ticket: u64, wakers: &mut Wakers) {
+        let mut place = 0;
+        while place < self.list.len() {
+            if self.list[place].ticket == ticket {
+                wakers.add(self.list.remove(place).waker);
+                return;
+            }
+            place += 1;
+        }
+    }
+
+    /// Takes the waker of the one that has waited the longest. If its future is dropped before it sends anything, that
+    /// has to call this again, so that nobody waits for nothing.
+    #[total]
+    #[never_panics]
+    pub(crate) fn wake_one(&mut self, wakers: &mut Wakers)
+        ensures { self.old.list ≡ [] → self.new.list ≡ [] }
+    {
+        if self.list.len() > 0 {
+            wakers.add(self.list.remove(0).waker);
+        }
+    }
+
+    #[total]
+    #[never_panics]
+    pub(crate) fn wake_all(&mut self, wakers: &mut Wakers)
+        ensures { self.new.list ≡ [] }
+    {
+        while let Some(opener) = self.list.pop() {
+            wakers.add(opener.waker);
+        }
+    }
+}

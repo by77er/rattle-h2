@@ -6,11 +6,12 @@
 set -e
 cd "$(dirname "$0")/.."
 tests/dependencies.sh
-nice bazel build //core:h2_core //server:rattle_h2 //examples/hello:hello //examples/plain:plain
+nice bazel build //core:h2_core //server:rattle_h2 //examples/hello:hello //examples/plain:plain //tests/both:both
 bazel-bin/examples/hello/hello & server=$!
 trap 'kill $server' EXIT
 sleep 0.5
 bazel-bin/examples/plain/plain 7008 200 GET / 0 POST /echo 100000 GET /large 0 | grep -c ^done | grep -qx 600 && echo "ok our client"
+bazel-bin/tests/both/both 7008
 curl -sS -m 5 --http2-prior-knowledge http://127.0.0.1:7008/ | grep -q "Hello from Rattle!" && echo "ok curl"
 if [ -n "$H2SPEC" ]; then tests/conformance.sh "$H2SPEC"; fi
 if [ -n "$WHEELS" ]; then

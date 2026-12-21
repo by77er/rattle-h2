@@ -686,6 +686,13 @@ impl Connection {
             && self.streams.len() < MOST_STREAMS            && self.streams.last() < 0x7fff_fffe
     }
 
+    /// Whether a client may send more requests, now or once others have ended.
+    pub fn takes_requests(&self) -> bool
+        ensures { result ≡ true → (self.now.is_client ≡ true) × (self.now.leaving ≡ false) × (self.now.failed ≡ None) }
+    {
+        self.is_client && !self.leaving && self.failed.is_none() && self.streams.last() < 0x7fff_fffe
+    }
+
     /// Sends a request on a new stream, and gives its number. If it `ends`, it has no body. It gives none if the client
     /// can't open a stream now, or if the fields aren't those of a request.
     pub fn open(&mut self, fields: &[Field], ends: bool) -> Option<u32>

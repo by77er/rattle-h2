@@ -10,6 +10,12 @@ local_path_override(
     path = "../ext/rattle/rattle",
 )
 
+bazel_dep(name = "rattle_transport")
+local_path_override(
+    module_name = "rattle_transport",
+    path = "../rattle-transport",
+)
+
 # Only the examples and tests use this runtime.
 bazel_dep(name = "rattle_async", dev_dependency = True)
 local_path_override(

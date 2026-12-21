@@ -1,0 +1,210 @@
+//! Moves the bytes of a connection, for a server or a client.
+
+use crate::lock::Lock;
+use crate::mailbox::{State, Step};
+use crate::request::with;
+use rattle_transport::Transport;
+use h2_core::fault::{CANCEL, NO_ERROR};
+use h2_core::hpack::table::Field;
+use std::io;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::vec::Vec;
+
+/// How a connection ended, if not in good order.
+#[derive(Debug, Drop)]
+pub enum Error {
+    Io(io::Error),
+    /// The other end broke the protocol, and has been told so with this code (RFC 9113, 7).
+    Protocol(u32),
+}
+
+/// How much is read at once.
+const CHUNK: usize = 16_384;
+
+/// The fields of a request that has come.
+#[derive(Drop)]
+pub(crate) struct Arrived {
+    pub(crate) stream: u32,
+    pub(crate) fields: Vec<Field>,
+    pub(crate) ends: bool,
+}
+
+pub(crate) struct Drive<T: Transport + Drop> {
+    transport: T,
+    pub(crate) state: Arc<Lock<State>>,
+    input: Vec<u8>,
+    /// How much of `input` has been taken.
+    used: usize,
+    output: Vec<u8>,
+    /// How much of `output` has been written.
+    written: usize,
+    over: Option<u32>,
+    /// Why nothing can be written any more, if that is so.
+    broken: Option<io::Error>,
+    is_closed: bool,
+    ghost within: { (used ≤ length input) × (written ≤ length output) },
+}
+
+impl<T: Transport + Drop> Drive<T> {
+    pub(crate) fn new(transport: T, state: State) -> Drive<T> {
+        Drive {
+            transport,
+            state: Arc::new(Lock::new(state)),
+            input: Vec::new(),
+            used: 0,
+            output: Vec::new(),
+            written: 0,
+            over: None,
+            broken: None,
+            is_closed: false,
+        }
+    }
+
+    /// The next request, or how the connection ended if that was an error, and then nothing.
+    #[partial]
+    #[unconfined]
+    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Poll<Option<Result<Arrived, Error>>> {
+        if self.is_closed {
+            return Poll::Ready(None);
+        }
+        loop {
+            let is_written = match self.flush(context) {
+                Poll::Ready(Err(error)) => {
+                    // The other end may have said why it is gone, so what has come is read first.
+                    self.broken = Some(error);
+                    continue;
+                }
+                Poll::Ready(Ok(())) => true,
+                Poll::Pending => false,
+            };
+            if let Some(code) = self.over {
+                if !is_written {
+                    return Poll::Pending;
+                }
+                if code == NO_ERROR {
+                    return self.close(context);
+                }
+                self.over = Some(NO_ERROR);
+                return Poll::Ready(Some(Err(Error::Protocol(code))));
+            }
+            if is_written && self.state.with(|state| total_if { ⊤ } panics_only_if { ⊥ } { state.is_done() }) {
+                self.over = Some(NO_ERROR);
+                continue;
+            }
+            let state = &self.state;
+            let input = &self.input[self.used..];
+            let (used, step) = with(state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.step(input, wakers) });
+            self.used += used;
+            match step {
+                Step::Again => {}
+                Step::Full if is_written => {}
+                Step::Full => return Poll::Pending,
+                Step::Request { stream, fields, ends } => {
+                    return Poll::Ready(Some(Ok(Arrived { stream, fields, ends })));
+                }
+                Step::Done { code } => self.over = Some(code),
+                Step::Wait => match self.fill(context) {
+                    Poll::Ready(Ok(0)) => {
+                        if let Some(error) = self.broken.take() {
+                            return Poll::Ready(Some(Err(self.lose(error))));
+                        }
+                        with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.end(CANCEL, wakers) });
+                        self.over = Some(NO_ERROR);
+                    }
+                    Poll::Ready(Ok(_)) => {}
+                    Poll::Ready(Err(error)) => return Poll::Ready(Some(Err(self.lose(error)))),
+                    Poll::Pending => {
+                        if let Some(error) = self.broken.take() {
+                            return Poll::Ready(Some(Err(self.lose(error))));
+                        }
+                        let waker = context.waker().clone();
+                        if with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.wait_for_output(waker, wakers) }) {
+                            return Poll::Pending;
+                        }
+                        if !is_written {
+                            return Poll::Pending;
+                        }
+                    }
+                },
+            }
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    fn lose(&mut self, error: io::Error) -> Error {
+        with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.end(CANCEL, wakers) });
+        self.over = Some(NO_ERROR);
+        self.is_closed = true;
+        self.output.clear();
+        self.written = 0;
+        Error::Io(error)
+    }
+
+    /// Tells the other end that nothing more comes. If that fails, the connection is over all the same.
+    #[partial]
+    #[unconfined]
+    fn close(&mut self, context: &mut Context<'_>) -> Poll<Option<Result<Arrived, Error>>> {
+        if !self.is_closed {
+            if self.transport.poll_close(context).is_pending() {
+                return Poll::Pending;
+            }
+            self.is_closed = true;
+        }
+        Poll::Ready(None)
+    }
+
+    /// Writes all that there is to send, and passes it on.
+    #[partial]
+    #[unconfined]
+    fn flush(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        loop {
+            if self.broken.is_some() {
+                with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.take_output(wakers) });
+                self.output.clear();
+                self.written = 0;
+                return Poll::Ready(Ok(()));
+            }
+            if self.written >= self.output.len() {
+                self.written = 0;
+                self.output = with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.take_output(wakers) });
+                if self.output.len() == 0 {
+                    return self.transport.poll_flush(context);
+                }
+            }
+            match self.transport.poll_write(context, &self.output[self.written..]) {
+                Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero))),
+                Poll::Ready(Ok(count)) => self.written += count,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+
+    /// Reads more input after what there is.
+    #[partial]
+    #[unconfined]
+    fn fill(&mut self, context: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        self.input.drain(..self.used);
+        self.used = 0;
+        let length = self.input.len();
+        self.input.resize(length + CHUNK, 0);
+        let result = self.transport.poll_read(context, &mut self.input[length..]);
+        let count = match &result {
+            Poll::Ready(Ok(count)) => *count,
+            _ => 0,
+        };
+        self.input.truncate(length + count);
+        result
+    }
+}
+
+/// The requests that are still going on can't go further.
+impl<T: Transport + Drop> Drop for Drive<T> {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.end(CANCEL, wakers) });
+    }
+}

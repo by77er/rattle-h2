@@ -1,4 +1,4 @@
-//! A request and its response. Both bodies are streams, and either may go on after the other has ended.
+//! The parts of a request and its response. Both bodies are streams, and either may go on after the other has ended.
 
 ghost { from Rattle.rattle_h2.types use mailbox-State as State, wakers-Wakers as Wakers };
 ghost { from RattleDescriptions.Calls use ThisCall, panic };
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::vec::Vec;
 
-/// The stream ended early, with this code (RFC 9113, 7): the client gave it up, or the connection is over.
+/// The stream ended early, with this code (RFC 9113, 7): the other end gave it up, or the connection is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reset {
     pub code: u32,
@@ -21,16 +21,16 @@ pub struct Reset {
 
 /// A stream that the program still holds one half of.
 #[derive(Drop)]
-struct Half {
-    stream: u32,
-    state: Arc<Lock<State>>,
+pub(crate) struct Half {
+    pub(crate) stream: u32,
+    pub(crate) state: Arc<Lock<State>>,
 }
 
 impl Half {
     /// Does some work under the lock, and then calls the wakers that it gives.
     #[partial]
     #[unconfined]
-    fn with<R: Drop, F: FnOnce(&mut State, &mut Wakers) -> R>(&self, work: F) -> R
+    pub(crate) fn with<R: Drop, F: FnOnce(&mut State, &mut Wakers) -> R>(&self, work: F) -> R
         requires allowed { (state : MutValue State) (wakers : MutValue Wakers) → F-FnOnce.pre work (state, wakers) }
         requires ends {
             (call : ThisCall) (state : MutValue State) (wakers : MutValue Wakers)
@@ -87,23 +87,29 @@ pub struct Request {
 impl Request {
     /// The value of the first field with this name, such as `:path`. Names are in lower case.
     pub fn get(&self, name: &[u8]) -> Option<&[u8]> {
-        for field in &self.fields {
-            if field.name[..] == *name {
-                return Some(&field.value);
-            }
-        }
-        None
+        find(&self.fields, name)
     }
 }
 
-/// The body of a request. If it is dropped before its end, the rest is ignored.
+/// The value of the first field with this name.
+pub(crate) fn find<'a>(fields: &'a [Field], name: &[u8]) -> Option<&'a [u8]> {
+    for field in fields {
+        if field.name[..] == *name {
+            return Some(&field.value);
+        }
+    }
+    None
+}
+
+/// The body of a message that comes. If a server drops it before its end, the rest is ignored. If a client does, that gives
+/// the request up.
 pub struct Body {
-    half: Half,
-    is_empty: bool,
+    pub(crate) half: Half,
+    pub(crate) is_empty: bool,
 }
 
 impl Body {
-    /// Whether the request has said that it has none.
+    /// Whether the message has said that it has none.
     pub fn is_empty(&self) -> bool {
         self.is_empty
     }
@@ -160,9 +166,9 @@ impl Response {
     /// Sends the fields, of which the first has to be `:status`.
     #[partial]
     #[unconfined]
-    pub fn send(self, fields: &[Field]) -> Result<ResponseBody, Reset> {
+    pub fn send(self, fields: &[Field]) -> Result<BodyWriter, Reset> {
         self.writer.fields(fields, false)?;
-        Ok(ResponseBody { writer: self.writer })
+        Ok(BodyWriter { writer: self.writer })
     }
 
     /// Sends the fields of a response that has no body.
@@ -174,7 +180,7 @@ impl Response {
         Ok(())
     }
 
-    /// Waits until the client gives the request up, or the connection is over.
+    /// Waits until the other end gives the request up, or the connection is over.
     #[partial]
     #[unconfined]
     pub async fn canceled(&self) -> Reset {
@@ -189,14 +195,14 @@ impl Response {
     }
 }
 
-/// The body of a response. If it is dropped before `end`, the client gets an error.
+/// The body of a message that is sent. If it is dropped before its end, the other end gets an error.
 #[derive(Drop)]
-pub struct ResponseBody {
-    writer: Writer,
+pub struct BodyWriter {
+    pub(crate) writer: Writer,
 }
 
-impl ResponseBody {
-    /// Sends all these bytes. It waits while the client doesn't take them.
+impl BodyWriter {
+    /// Sends all these bytes. It waits while the other end doesn't take them.
     #[partial]
     #[unconfined]
     pub async fn send(&mut self, bytes: &[u8]) -> Result<(), Reset> {
@@ -219,6 +225,20 @@ impl ResponseBody {
         Ok(())
     }
 
+    /// Ends the body, for a future that is written by hand. After it is ready, there is nothing more to send.
+    #[partial]
+    #[unconfined]
+    pub fn poll_end(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Reset>> {
+        match self.writer.poll_bytes(context, &[], true) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(_)) => {
+                self.writer.is_whole = true;
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(reset)) => Poll::Ready(Err(reset)),
+        }
+    }
+
     /// Sends fields after the body, and ends it.
     #[partial]
     #[unconfined]
@@ -236,7 +256,7 @@ impl ResponseBody {
         self.writer.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.reset(stream, code, wakers) });
     }
 
-    /// Waits until the client gives the request up, or the connection is over.
+    /// Waits until the other end gives the request up, or the connection is over.
     #[partial]
     #[unconfined]
     pub async fn canceled(&self) -> Reset {
@@ -251,9 +271,9 @@ impl ResponseBody {
     }
 }
 
-struct Writer {
-    half: Half,
-    is_whole: bool,
+pub(crate) struct Writer {
+    pub(crate) half: Half,
+    pub(crate) is_whole: bool,
 }
 
 impl Writer {

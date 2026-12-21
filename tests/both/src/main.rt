@@ -1,0 +1,145 @@
+//! The library's client against its server, `examples/hello`: `both PORT`. The client runs on another runtime.
+
+#![targets("x86_64-linux")]
+
+use rattle_h2::client::{self, Answer, NotSent, Requests};
+use rattle_h2::{Body, Error, Field, Reset};
+use std::println;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use std::vec::Vec;
+use tiny::{Socket, run, run_for};
+
+fn field(name: &[u8], value: &[u8]) -> Field {
+    Field { name: name.to_vec(), value: value.to_vec() }
+}
+
+fn request(method: &[u8], path: &[u8]) -> Vec<Field> {
+    let mut fields = Vec::new();
+    fields.push(field(b":method", method));
+    fields.push(field(b":scheme", b"http"));
+    fields.push(field(b":path", path));
+    fields.push(field(b":authority", b"127.0.0.1"));
+    fields
+}
+
+#[unconfined]
+fn connect(port: u16) -> (Requests, JoinHandle<Result<(), Error>>) {
+    let (requests, connection) = client::connect(Socket::connect(port).expect("no connection"));
+    (requests, thread::spawn(move || run(connection.run())))
+}
+
+/// The whole body, and how many fields came after it.
+#[partial]
+#[unconfined]
+async fn read(answer: Answer) -> Result<(Vec<u8>, usize), Reset> {
+    let (response, mut body) = answer.response().await?;
+    assert!(response.get(b":status") == Some(b"200"), "another status");
+    let mut all = Vec::new();
+    while let Some(part) = body.next().await? {
+        all.extend_from_slice(&part);
+    }
+    let trailers = match body.take_trailers() {
+        Some(fields) => fields.len(),
+        None => 0,
+    };
+    Ok((all, trailers))
+}
+
+#[partial]
+#[unconfined]
+async fn get(requests: &Requests, path: &[u8]) -> Result<(Vec<u8>, usize), Reset> {
+    read(requests.send_empty(&request(b"GET", path)).await.expect("not sent")).await
+}
+
+/// Sends so many bytes and reads them back. The answer comes while the request is still going out.
+#[unconfined]
+fn echo(requests: &Requests, length: usize, seed: usize) {
+    let mut sent = Vec::new();
+    for place in 0..length {
+        sent.push((place * 7 + seed + place / 251) as u8);
+    }
+    let copy = sent.clone();
+    let (answer, mut writer) = run(requests.send(&request(b"POST", b"/echo"))).expect("not sent");
+    let writes = thread::spawn(move || {
+        run(async move {
+            for part in copy.chunks(10_007) {
+                writer.send(part).await?;
+            }
+            writer.end_with(&[field(b"x-sum", b"1"), field(b"x-more", b"2")])
+        })
+    });
+    let (got, trailers) = run(read(answer)).expect("no answer");
+    writes.join().unwrap().expect("the request was cut off");
+    assert!(got == sent, "the bytes have changed");
+    assert!(trailers == 2, "the trailers are gone");
+}
+
+#[unconfined]
+fn main() {
+    let port: u16 = std::env::args().nth(1).unwrap().parse().unwrap();
+    let (requests, connection) = connect(port);
+
+    let mut threads = Vec::new();
+    for thread in 0..8 {
+        let requests = requests.clone();
+        threads.push(thread::spawn(move || {
+            for time in 0..40 {
+                echo(&requests, (thread * 40 + time) * 531 % 90_000, thread + time);
+            }
+            echo(&requests, 3_000_000, thread);
+        }));
+    }
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    println!("ok many bodies both ways");
+
+    // The server allows 100 at once, and each takes a second.
+    let mut threads = Vec::new();
+    for _ in 0..230 {
+        let requests = requests.clone();
+        threads.push(thread::spawn(move || run(get(&requests, b"/slow")).expect("no answer").0.len()));
+    }
+    // Some of those that wait give up.
+    let mut given_up = 0;
+    for _ in 0..20 {
+        let one = run_for(Duration::from_millis(5), requests.send_empty(&request(b"GET", b"/")));
+        if one.is_none() {
+            given_up += 1;
+        }
+    }
+    for thread in threads {
+        assert!(thread.join().unwrap() == 9, "another answer");
+    }
+    println!("ok 230 requests where 100 may be open, and {given_up} more gave up in the queue");
+
+    for time in 0..60 {
+        let answer = run(requests.send_empty(&request(b"GET", b"/large"))).expect("not sent");
+        if time % 2 == 0 {
+            let (_, mut body): (_, Body) = run(answer.response()).expect("no answer");
+            let _ = run(body.next());
+        }
+        let (_, mut writer) = run(requests.send(&request(b"POST", b"/echo"))).expect("not sent");
+        let _ = run(writer.send(b"only a part"));
+    }
+    assert!(run(get(&requests, b"/large")).expect("no answer").0.len() == 16 << 20, "another length");
+    println!("ok requests that were given up");
+
+    let mut bad = request(b"GET", b"/");
+    bad.push(field(b"Upper-Case", b"1"));
+    assert!(run(requests.send_empty(&bad)).err() == Some(NotSent::Wrong), "a wrong request went out");
+
+    let last = run(requests.send_empty(&request(b"GET", b"/slow"))).expect("not sent");
+    requests.leave();
+    assert!(run(requests.send_empty(&request(b"GET", b"/"))).err() == Some(NotSent::Closed), "sent after leaving");
+    assert!(run(read(last)).expect("no answer").0.len() == 9, "another answer");
+    assert!(connection.join().unwrap().is_ok(), "the connection ended with an error");
+    println!("ok leaving in good order");
+
+    let (requests, connection) = connect(port);
+    assert!(run(get(&requests, b"/")).expect("no answer").0.len() == 19, "another answer");
+    drop(requests);
+    assert!(connection.join().unwrap().is_ok(), "the connection ended with an error");
+    println!("ok a connection that nobody uses ends");
+}
