@@ -6,6 +6,7 @@ pub mod ConnectionLaws
 pub mod Connections
 pub mod Examples
 pub mod Flows
+pub mod FrameLaws
 pub mod HeaderTables
 pub mod Histories
 pub mod HpackLaws

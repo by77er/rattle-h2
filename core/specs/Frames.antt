@@ -2,11 +2,11 @@
 from Rattle.h2_core.types use
     Continuation, Data, GoAway, Headers, Ping, PingAck, Priority, Reset, Settings, SettingsAck, Unknown,
     OfConnection, OfStream, WindowUpdate, fault-Fault as Fault, frame-Frame as Frame, frame-Head as Head
-from RattleGenerated.Prelude use Err, Ok, Result, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from RattleGenerated.Prelude use Err, Ok, Result, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length, take
 from RattleOwnership.References use RefValue
-from std.Bool use Bool, cond
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 
 -- ---- Numbers, the highest byte first
@@ -130,3 +130,27 @@ read_frame head payload =
                   (cond (eqb head.kind 7) (goaway_frame head payload)
                     (cond (eqb head.kind 8) (window_frame head payload)
                       (cond (eqb head.kind 9) (continuation_frame head payload) (Ok Unknown))))))))))
+
+-- ---- The claims
+
+abbrev pub FitsHead : Head → Type 0
+FitsHead head = (head.length < 16777216) × (head.kind < 256) × (head.flags < 256) × (head.stream < 2147483648)
+
+-- What is written as the start of a frame is read again, whatever follows it.
+abbrev pub HeadsComeBack : Type 0
+HeadsComeBack = (head : Head) (later : List ℕ) → FitsHead head → read_head (head_bytes head ++ later) ≡ head
+
+abbrev pub head_of : (kind flags stream : ℕ) → (payload : List ℕ) → Head
+head_of kind flags stream payload = record { length = length payload; kind = kind; flags = flags; stream = stream }
+
+-- Each frame that this side sends, read by the rules above, is the one that was meant.
+abbrev pub FramesComeBack : Type 0
+FramesComeBack = (id : ℕ) (ends : Bool) (payload : List ℕ) → (id ≡ 0 → ⊥)
+    → (read_frame (head_of 0 (cond ends 1 0) id payload) payload ≡ Ok (Data id ends (record { now = payload })))
+    × (read_frame (head_of 1 (cond ends 1 0) id payload) payload ≡ Ok (Headers id ends false (record { now = payload })))
+    × (read_frame (head_of 1 (cond ends 1 0 + 4) id payload) payload ≡ Ok (Headers id ends true (record { now = payload })))
+    × (read_frame (head_of 9 0 id payload) payload ≡ Ok (Continuation id false (record { now = payload })))
+    × (read_frame (head_of 9 4 id payload) payload ≡ Ok (Continuation id true (record { now = payload })))
+
+abbrev pub WordsComeBack : Type 0
+WordsComeBack = (n : ℕ) → n < 4294967296 → first_word (word_bytes n) ≡ n

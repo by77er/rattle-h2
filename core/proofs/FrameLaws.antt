@@ -1,0 +1,13 @@
+from Rattle.h2_core.specs.Frames use FramesComeBack, HeadsComeBack, WordsComeBack
+from std.Bool use false, true
+from std.Path use refl
+
+pub words_come_back : WordsComeBack
+words_come_back n small = grind (small)
+
+pub heads_come_back : HeadsComeBack
+heads_come_back head later fits = grind (fits)
+
+pub frames_come_back : FramesComeBack
+frames_come_back id false payload real = grind (real)
+frames_come_back id true payload real = grind (real)
