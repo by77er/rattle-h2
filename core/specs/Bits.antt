@@ -1,0 +1,13 @@
+-- Numbers and bytes as bits, the highest first.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌/◌, ◌%◌, ◌^◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- The lowest `count` bits of a number.
+unfoldable pub low_bits : (count n : ℕ) → List ℕ
+low_bits zero _ = []
+low_bits (suc count) n = n / 2 ^ count % 2 ∷ low_bits count n
+
+unfoldable pub bits : (bytes : List ℕ) → List ℕ
+bits [] = []
+bits (byte ∷ bytes) = low_bits 8 byte ++ bits bytes

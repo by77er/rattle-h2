@@ -1,0 +1,75 @@
+-- What a Huffman-coded string means.
+from Rattle.h2_core.specs.Bits use bits, low_bits
+from Rattle.h2_core.specs.HuffmanCode use codes
+from Rattle.h2_core.types use huffman-tables-TREE
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≡◌, ⊤
+from native.Bool use ltb
+from native.List use get_or
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- The node of the tree, and the text so far. It is none after a mistake.
+abbrev pub Walk : Type 0
+Walk = Option (ℕ × List ℕ)
+
+abbrev pub start : Walk
+start = Some (0, [])
+
+-- Where a child leads.
+abbrev pub enter : (child : ℕ) → List ℕ → Walk
+enter child out =
+    cond (ltb child 256) (Some (child, out)) (cond (ltb child 512) (Some (0, out ++ [ child - 256 ])) None)
+
+abbrev pub fed : Walk → (bit : ℕ) → Walk
+fed (Some (node, out)) bit = enter (get_or huffman-tables-TREE (node * 2 + bit) 512) out
+fed None _ = None
+
+unfoldable pub feeds : Walk → List ℕ → Walk
+feeds walk [] = walk
+feeds walk (bit ∷ later) = feeds (fed walk bit) later
+
+-- The same for the eight bits of a byte, written out.
+abbrev pub byte_fed : Walk → (byte : ℕ) → Walk
+byte_fed walk byte =
+    fed (fed (fed (fed (fed (fed (fed (fed walk (byte / 128 % 2)) (byte / 64 % 2)) (byte / 32 % 2)) (byte / 16 % 2))
+      (byte / 8 % 2)) (byte / 4 % 2)) (byte / 2 % 2)) (byte % 2)
+
+unfoldable pub bytes_fed : Walk → List ℕ → Walk
+bytes_fed walk [] = walk
+bytes_fed walk (byte ∷ later) = bytes_fed (byte_fed walk byte) later
+
+-- The padding is fewer than eight 1s.
+abbrev pub ended : Walk → Option (List ℕ)
+ended (Some (node, out)) = cond (ltb node 8) (Some out) None
+ended None = None
+
+abbrev pub decoded : (bytes : List ℕ) → Option (List ℕ)
+decoded bytes = ended (bytes_fed start bytes)
+
+-- ---- What the RFC says (5.2), with the codes of its Appendix B, and without the tree
+
+abbrev pub code_of : (symbol : ℕ) → List ℕ
+code_of symbol = let code = get_or codes symbol (0, 0) in low_bits code.1 code.0
+
+unfoldable pub coded : (text : List ℕ) → List ℕ
+coded [] = []
+coded (symbol ∷ text) = code_of symbol ++ coded text
+
+unfoldable pub ones : (count : ℕ) → List ℕ
+ones zero = []
+ones (suc count) = 1 ∷ ones count
+
+unfoldable pub AreBytes : List ℕ → Type 0
+AreBytes [] = ⊤
+AreBytes (byte ∷ later) = (byte < 256) × AreBytes later
+
+-- The bits of a string's code are the codes of its text, and then fewer than eight 1s.
+abbrev pub IsCodeOf : (text bytes : List ℕ) → Type 0
+IsCodeOf text bytes = AreBytes text × (count : ℕ) × (count < 8) × bits bytes ≡ coded text ++ ones count
+
+-- `decoded` gives a text for exactly the strings that are the code of one, and it's that text. So everything else is an
+-- error, such as EOS, eight 1s at the end, or an end that isn't 1s.
+abbrev pub DecodesTheCode : Type 0
+DecodesTheCode = (text bytes : List ℕ) →
+    (decoded bytes ≡ Some text → IsCodeOf text bytes) × (IsCodeOf text bytes → decoded bytes ≡ Some text)

@@ -1,0 +1,132 @@
+-- Frames as bytes (RFC 9113, 4 and 6), written apart from the code.
+from Rattle.h2_core.types use
+    Continuation, Data, GoAway, Headers, Ping, PingAck, Priority, Reset, Settings, SettingsAck, Unknown,
+    OfConnection, OfStream, WindowUpdate, fault-Fault as Fault, frame-Frame as Frame, frame-Head as Head
+from RattleGenerated.Prelude use Err, Ok, Result, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, take
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ---- Numbers, the highest byte first
+
+abbrev pub word : (a b c d : ℕ) → ℕ
+word a b c d = a * 16777216 + b * 65536 + c * 256 + d
+
+abbrev pub word_bytes : ℕ → List ℕ
+word_bytes n = [ n / 16777216, n / 65536 % 256, n / 256 % 256, n % 256 ]
+
+abbrev pub first_word : List ℕ → ℕ
+first_word bytes = word (get_or bytes 0 0) (get_or bytes 1 0) (get_or bytes 2 0) (get_or bytes 3 0)
+
+-- ---- 4.1: the start of a frame
+
+abbrev pub head_bytes : Head → List ℕ
+head_bytes head =
+    [ head.length / 65536, head.length / 256 % 256, head.length % 256, head.kind, head.flags ]
+    ++ word_bytes head.stream
+
+abbrev pub read_head : List ℕ → Head
+read_head bytes = record {
+  length = get_or bytes 0 0 * 65536 + get_or bytes 1 0 * 256 + get_or bytes 2 0;
+  kind = get_or bytes 3 0;
+  flags = get_or bytes 4 0;
+  stream = word (get_or bytes 5 0) (get_or bytes 6 0) (get_or bytes 7 0) (get_or bytes 8 0) % 2147483648;
+}
+
+-- ---- 6: each type's payload
+
+-- The flags. 0x1 is END_STREAM or ACK.
+abbrev pub has : (flag flags : ℕ) → Bool
+has flag flags = eqb (flags / flag % 2) 1
+
+abbrev pub frame_size : Fault
+frame_size = OfConnection 6
+
+abbrev pub protocol : Fault
+protocol = OfConnection 1
+
+abbrev pub now_of : Result (RefValue (List ℕ)) Fault → Result (List ℕ) Fault
+now_of (Ok it) = Ok it.now
+now_of (Err fault) = Err fault
+
+abbrev pub unpadded : Head → List ℕ → Result (List ℕ) Fault
+unpadded head payload =
+    cond (has 8 head.flags)
+      (cond (eqb (length payload) 0) (Err frame_size)
+        (cond (leb (length payload) (get_or payload 0 0)) (Err protocol)
+          (Ok (take (length payload - get_or payload 0 0 - 1) (drop 1 payload)))))
+      (Ok payload)
+
+abbrev pub then_ok : {A B : Type 0} → Result A Fault → (A → Result B Fault) → Result B Fault
+then_ok (Ok it) next = next it
+then_ok (Err fault) _ = Err fault
+
+abbrev pub on_a_stream : Head → {A : Type 0} → Result A Fault → Result A Fault
+on_a_stream head next = cond (eqb head.stream 0) (Err protocol) next
+
+abbrev pub on_no_stream : Head → {A : Type 0} → Result A Fault → Result A Fault
+on_no_stream head next = cond (eqb head.stream 0) next (Err protocol)
+
+abbrev pub data_frame : Head → List ℕ → Result Frame Fault
+data_frame head payload =
+    on_a_stream head (then_ok (unpadded head payload) λ content. Ok (Data head.stream (has 1 head.flags) (record { now = content })))
+
+abbrev pub without_priority : Head → List ℕ → Result (List ℕ) Fault
+without_priority head block =
+    cond (has 32 head.flags) (cond (ltb (length block) 5) (Err frame_size) (Ok (drop 5 block))) (Ok block)
+
+abbrev pub headers_frame : Head → List ℕ → Result Frame Fault
+headers_frame head payload =
+    on_a_stream head (then_ok (unpadded head payload) λ padded. then_ok (without_priority head padded) λ block.
+      Ok (Headers head.stream (has 1 head.flags) (has 4 head.flags) (record { now = block })))
+
+abbrev pub priority_frame : Head → List ℕ → Result Frame Fault
+priority_frame head payload =
+    on_a_stream head (cond (eqb (length payload) 5) (Ok (Priority head.stream)) (Err (OfStream head.stream 6)))
+
+abbrev pub reset_frame : Head → List ℕ → Result Frame Fault
+reset_frame head payload =
+    on_a_stream head
+      (cond (eqb (length payload) 4) (Ok (Reset head.stream (first_word payload))) (Err frame_size))
+
+abbrev pub settings_frame : Head → List ℕ → Result Frame Fault
+settings_frame head payload =
+    on_no_stream head
+      (cond (has 1 head.flags) (cond (eqb (length payload) 0) (Ok SettingsAck) (Err frame_size))
+        (cond (eqb (length payload % 6) 0) (Ok (Settings (record { now = payload }))) (Err frame_size)))
+
+abbrev pub ping_frame : Head → List ℕ → Result Frame Fault
+ping_frame head payload =
+    on_no_stream head
+      (cond (eqb (length payload) 8) (Ok (cond (has 1 head.flags) PingAck (Ping (record { now = payload })))) (Err frame_size))
+
+abbrev pub goaway_frame : Head → List ℕ → Result Frame Fault
+goaway_frame head payload = on_no_stream head (cond (ltb (length payload) 8) (Err frame_size) (Ok GoAway))
+
+abbrev pub window_frame : Head → List ℕ → Result Frame Fault
+window_frame head payload =
+    let by = first_word payload % 2147483648 in
+    cond (eqb (length payload) 4)
+      (cond (eqb by 0) (Err (cond (eqb head.stream 0) protocol (OfStream head.stream 1)))
+        (Ok (WindowUpdate head.stream by)))
+      (Err frame_size)
+
+abbrev pub continuation_frame : Head → List ℕ → Result Frame Fault
+continuation_frame head payload =
+    on_a_stream head (Ok (Continuation head.stream (has 4 head.flags) (record { now = payload })))
+
+-- What the bytes of a payload are, by the frame's type.
+abbrev pub read_frame : Head → List ℕ → Result Frame Fault
+read_frame head payload =
+    cond (eqb head.kind 0) (data_frame head payload)
+      (cond (eqb head.kind 1) (headers_frame head payload)
+        (cond (eqb head.kind 2) (priority_frame head payload)
+          (cond (eqb head.kind 3) (reset_frame head payload)
+            (cond (eqb head.kind 4) (settings_frame head payload)
+              (cond (eqb head.kind 5) (Err protocol)
+                (cond (eqb head.kind 6) (ping_frame head payload)
+                  (cond (eqb head.kind 7) (goaway_frame head payload)
+                    (cond (eqb head.kind 8) (window_frame head payload)
+                      (cond (eqb head.kind 9) (continuation_frame head payload) (Ok Unknown))))))))))

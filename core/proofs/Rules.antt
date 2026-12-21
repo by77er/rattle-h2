@@ -1,0 +1,5 @@
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from std.List use append-nil, append_assoc
+
+-- For code that pushes several items to a list.
+pub ruleset lists = (with_elements, append_assoc, append-nil)

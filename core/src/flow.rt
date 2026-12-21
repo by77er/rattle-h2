@@ -1,0 +1,75 @@
+//! How much this side may still send (RFC 9113, 5.2 and 6.9).
+
+ghost { from Rattle.h2_core.specs.Flow use Moves, granted, room, spent };
+
+/// The most that a window may be.
+pub const MAX: u32 = 0x7fff_ffff;
+
+/// A window, as what it has above the size that it began with, or below it. That size is kept elsewhere, since a
+/// SETTINGS frame changes it for every stream at once. So a window may be below zero, as 6.9.2 says.
+#[derive(Clone, Copy, Debug, Drop)]
+pub struct Window {
+    above: u32,
+    below: u32,
+    ghost small: { (above ≤ 2147483647) × (below ≤ 2147483647) },
+}
+
+impl Window {
+    pub const fn new() -> Window
+        ensures { (result.above ≡ 0) × (result.below ≡ 0) }
+    {
+        Window { above: 0, below: 0 }
+    }
+
+    /// How much may be sent now.
+    pub fn room(&self, start: u32) -> u32
+        requires { start ≤ 2147483647 }
+        ensures { result ≡ room start self.now }
+    {
+        (start + self.above).saturating_sub(self.below)
+    }
+
+    /// Whether the window is no more than it may be.
+    pub fn fits(&self, start: u32) -> bool
+        requires { start ≤ 2147483647 }
+        ensures { result ≡ leb (room start self.now) 2147483647 }
+    {
+        self.room(start) <= MAX
+    }
+
+    /// A WINDOW_UPDATE frame. It is refused if the window would be too large, and then nothing changes.
+    pub fn grow(&mut self, start: u32, by: u32) -> bool
+        requires { (start ≤ 2147483647) × (by ≤ 2147483647) × (room start self.old ≤ 2147483647) }
+        ensures {
+            elim result [
+                | true ↦ Moves (granted by) self.old self.new × (room start self.new ≤ 2147483647)
+                | false ↦ (self.new ≡ self.old) × (2147483647 < start + self.old.above + by - self.old.below)
+            ]
+        }
+    {
+        if start as u64 + self.above as u64 + by as u64 > MAX as u64 + self.below as u64 {
+            return false;
+        }
+        if self.below >= by {
+            self.below -= by;
+        } else {
+            self.above += by - self.below;
+            self.below = 0;
+        }
+        true
+    }
+
+    /// Bytes that are sent now.
+    pub fn spend(&mut self, start: u32, count: u32)
+        requires { (start ≤ 2147483647) × (count ≤ room start self.old) }
+        ensures { Moves (spent count) self.old self.new }
+        ensures room { room start self.new + count ≡ room start self.old }
+    {
+        if self.above >= count {
+            self.above -= count;
+        } else {
+            self.below += count - self.above;
+            self.above = 0;
+        }
+    }
+}

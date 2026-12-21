@@ -1,0 +1,13 @@
+//! The rules of HTTP/2 (RFC 9113) and HPACK (RFC 7541), with no input or output.
+//!
+//! Each function is proved to end and never to panic, whatever bytes a peer sends.
+
+#![targets("x86_64-linux")]
+#![total]
+#![never_panics]
+
+pub mod fault;
+pub mod flow;
+pub mod frame;
+pub mod huffman;
+pub mod phase;

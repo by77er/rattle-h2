@@ -1,0 +1,34 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.h2_core.crate.given use huffman-decode-given, huffman-encode-given
+from Rattle.h2_core.specs.Bits use bits, low_bits
+from Rattle.h2_core.specs.Huffman use bytes_fed, coded, ones, start
+from RattleGenerated.Prelude use Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use ◌++◌
+
+abbrev pub huffman-decode {𝓁} : huffman-decode-given {𝓁, _}
+huffman-decode = record {
+  loop-byte = λ now.
+      (bytes_fed start now.args.bytes.now ≡ bytes_fed (Some (now.node, now.out)) now.byte-iterator) × (now.node < 256);
+}
+
+abbrev pub huffman-encode {𝓁} : huffman-encode-given {𝓁, _}
+huffman-encode = record {
+  loop-symbol = λ now.
+      (bits now.packer.out ++ low_bits now.packer.count now.packer.last) ++ coded now.symbol-iterator
+      ≡ coded now.args.text.now;
+  loop-left = λ now.
+      (((bits now.packer.out ++ low_bits now.packer.count now.packer.last) ++ low_bits now.left now.code)
+        ++ coded now.symbol-iterator
+      ≡ coded now.args.text.now) × (now.left ≤ 30);
+  loop-left-measure = λ now. now.left;
+  -- The padding so far is what the last byte has gained, until it is full.
+  loop-packer = λ now.
+      (count : ℕ) × (count < 8)
+      × (bits now.packer.out ++ low_bits now.packer.count now.packer.last ≡ coded now.args.text.now ++ ones count)
+      × ((now.packer.count ≡ 0) ⊎ (now.packer.count ≡ now.packer-initial.count + count))
+      × ((count ≡ 0) ⊎ (0 < now.packer-initial.count));
+  loop-packer-measure = λ now. cond (eqb now.packer.count 0) 0 (8 - now.packer.count);
+}

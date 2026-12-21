@@ -1,0 +1,207 @@
+//! Frames as bytes (RFC 9113, 4 and 6).
+
+ghost { from native.List use get_or };
+ghost { from Rattle.h2_core.specs.Frames use has, head_bytes, now_of, unpadded, read_head, read_frame, word_bytes, word };
+
+use crate::fault::{FRAME_SIZE_ERROR, Fault, PROTOCOL_ERROR};
+use std::vec::Vec;
+
+pub const HEAD_LENGTH: usize = 9;
+
+/// The start of a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Head {
+    pub length: u32,
+    pub kind: u8,
+    pub flags: u8,
+    pub stream: u32,
+}
+
+/// A frame with its padding taken off. Whoever gets one knows that its length and its stream suit its type.
+#[derive(Clone, Copy)]
+pub enum Frame<'a> {
+    Data { stream: u32, ends: bool, data: &'a [u8] },
+    Headers { stream: u32, ends: bool, is_whole: bool, block: &'a [u8] },
+    Priority { stream: u32 },
+    Reset { stream: u32, code: u32 },
+    Settings { entries: &'a [u8] },
+    SettingsAck,
+    Ping { data: &'a [u8] },
+    PingAck,
+    GoAway,
+    /// Of the connection, if the stream is 0.
+    WindowUpdate { stream: u32, by: u32 },
+    Continuation { stream: u32, is_whole: bool, block: &'a [u8] },
+    /// To be ignored (5.5).
+    Unknown,
+}
+
+/// The number at the start of these bytes.
+pub fn word_at(bytes: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length bytes.now }
+    ensures { result ≡ word (get_or bytes.now at 0) (get_or bytes.now (at + 1) 0) (get_or bytes.now (at + 2) 0) (get_or bytes.now (at + 3) 0) }
+{
+    bytes[at] as u32 * 16_777_216 + bytes[at + 1] as u32 * 65_536 + bytes[at + 2] as u32 * 256 + bytes[at + 3] as u32
+}
+
+pub fn put_word(out: &mut Vec<u8>, word: u32)
+    ensures { out.new ≡ out.old ++ word_bytes word }
+{
+    out.push((word / 16_777_216) as u8);
+    out.push((word / 65_536 % 256) as u8);
+    out.push((word / 256 % 256) as u8);
+    out.push((word % 256) as u8);
+}
+
+impl Head {
+    /// The stream's highest bit is reserved, and ignored.
+    pub fn read(bytes: &[u8]) -> Head
+        requires { 9 ≤ length bytes.now }
+        ensures { result ≡ read_head bytes.now }
+    {
+        Head {
+            length: bytes[0] as u32 * 65_536 + bytes[1] as u32 * 256 + bytes[2] as u32,
+            kind: bytes[3],
+            flags: bytes[4],
+            stream: word_at(bytes, 5) % 0x8000_0000,
+        }
+    }
+
+    pub fn put(&self, out: &mut Vec<u8>)
+        requires { self.now.length < 2 ^ 24 }
+        ensures { out.new ≡ out.old ++ head_bytes self.now }
+    {
+        out.push((self.length / 65_536) as u8);
+        out.push((self.length / 256 % 256) as u8);
+        out.push((self.length % 256) as u8);
+        out.push(self.kind);
+        out.push(self.flags);
+        put_word(out, self.stream);
+    }
+
+    fn has(&self, flag: u8) -> bool
+        requires { 0 < flag }
+        ensures { result ≡ has flag self.now.flags }
+    {
+        self.flags / flag % 2 == 1
+    }
+}
+
+const PADDED: u8 = 0x8;
+const PRIORITY: u8 = 0x20;
+const END_STREAM: u8 = 0x1;
+const END_HEADERS: u8 = 0x4;
+const ACK: u8 = 0x1;
+
+const SIZE: Fault = Fault::OfConnection(FRAME_SIZE_ERROR);
+const PROTOCOL: Fault = Fault::OfConnection(PROTOCOL_ERROR);
+
+/// Takes the padding off (6.1).
+fn unpadded<'a>(head: Head, payload: &'a [u8]) -> Result<&'a [u8], Fault>
+    ensures { now_of result ≡ unpadded head payload.now }
+{
+    if !head.has(PADDED) {
+        return Ok(payload);
+    }
+    if payload.len() == 0 {
+        return Err(SIZE);
+    }
+    let padding = payload[0] as usize;
+    if padding >= payload.len() {
+        return Err(PROTOCOL);
+    }
+    Ok(&payload[1..payload.len() - padding])
+}
+
+/// Reads a frame's payload, all of which has to be there. What a frame has to be on its own is checked here.
+pub fn read<'a>(head: Head, payload: &'a [u8]) -> Result<Frame<'a>, Fault>
+    ensures { result ≡ read_frame head payload.now }
+{
+    let stream = head.stream;
+    match head.kind {
+        0 => {
+            if stream == 0 {
+                return Err(PROTOCOL);
+            }
+            let data = unpadded(head, payload)?;
+            Ok(Frame::Data { stream, ends: head.has(END_STREAM), data })
+        }
+        1 => {
+            if stream == 0 {
+                return Err(PROTOCOL);
+            }
+            let mut block = unpadded(head, payload)?;
+            if head.has(PRIORITY) {
+                if block.len() < 5 {
+                    return Err(SIZE);
+                }
+                block = &block[5..];
+            }
+            Ok(Frame::Headers { stream, ends: head.has(END_STREAM), is_whole: head.has(END_HEADERS), block })
+        }
+        2 => {
+            if stream == 0 {
+                return Err(PROTOCOL);
+            }
+            if payload.len() != 5 {
+                return Err(Fault::OfStream(stream, FRAME_SIZE_ERROR));
+            }
+            Ok(Frame::Priority { stream })
+        }
+        3 => {
+            if stream == 0 {
+                return Err(PROTOCOL);
+            }
+            if payload.len() != 4 {
+                return Err(SIZE);
+            }
+            Ok(Frame::Reset { stream, code: word_at(payload, 0) })
+        }
+        4 => {
+            if stream != 0 {
+                return Err(PROTOCOL);
+            }
+            if head.has(ACK) {
+                return if payload.len() == 0 { Ok(Frame::SettingsAck) } else { Err(SIZE) };
+            }
+            if payload.len() % 6 != 0 {
+                return Err(SIZE);
+            }
+            Ok(Frame::Settings { entries: payload })
+        }
+        // A client can't push (8.4).
+        5 => Err(PROTOCOL),
+        6 => {
+            if stream != 0 {
+                return Err(PROTOCOL);
+            }
+            if payload.len() != 8 {
+                return Err(SIZE);
+            }
+            if head.has(ACK) { Ok(Frame::PingAck) } else { Ok(Frame::Ping { data: payload }) }
+        }
+        7 => {
+            if stream != 0 {
+                return Err(PROTOCOL);
+            }
+            if payload.len() < 8 { Err(SIZE) } else { Ok(Frame::GoAway) }
+        }
+        8 => {
+            if payload.len() != 4 {
+                return Err(SIZE);
+            }
+            let by = word_at(payload, 0) % 0x8000_0000;
+            if by == 0 {
+                return if stream == 0 { Err(PROTOCOL) } else { Err(Fault::OfStream(stream, PROTOCOL_ERROR)) };
+            }
+            Ok(Frame::WindowUpdate { stream, by })
+        }
+        9 => {
+            if stream == 0 {
+                return Err(PROTOCOL);
+            }
+            Ok(Frame::Continuation { stream, is_whole: head.has(END_HEADERS), block: payload })
+        }
+        _ => Ok(Frame::Unknown),
+    }
+}

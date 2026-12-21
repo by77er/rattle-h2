@@ -1,0 +1,24 @@
+from Prim.Native.Nat use suc, zero
+from Rattle.h2_core.specs.Bits use bits, low_bits
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≡◌
+from native.Nat use div-div-eq-div-mul, pow-succ'
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+halved : (n count : ℕ) → n / 2 ^ suc count ≡ n / 2 / 2 ^ count
+halved n count = ap (λ x. n / x) (pow-succ' 2 count) ∙ sym (div-div-eq-div-mul n 2 (2 ^ count))
+
+-- One more bit at the end.
+pub one_more : (count n bit : ℕ) → bit < 2 → low_bits (suc count) (n * 2 + bit) ≡ low_bits count n ++ [ bit ]
+unfolding low_bits
+one_more zero n bit small = grind
+one_more (suc count) n bit small =
+    let half : (n * 2 + bit) / 2 ≡ n = omega in
+    let first : (n * 2 + bit) / 2 ^ suc count ≡ n / 2 ^ count =
+      halved (n * 2 + bit) count ∙ ap (λ x. x / 2 ^ count) half in
+    grind only (one_more count n bit small, first)
+
+pub bits_together : (front back : List ℕ) → bits (front ++ back) ≡ bits front ++ bits back
+unfolding bits
+bits_together [] back = refl
+bits_together (byte ∷ front) back = grind only (bits_together front back, append_assoc)

@@ -1,0 +1,202 @@
+-- The tree against the RFC's codes. The finite parts are computed, and the rest is by induction on the string.
+from Prim.Native.Nat use suc, zero
+from Rattle.h2_core.crate.proofs.HuffmanPaths use paths
+from Rattle.h2_core.specs.Bits use bits, low_bits
+from Rattle.h2_core.specs.Huffman use
+    AreBytes, DecodesTheCode, Walk, byte_fed, bytes_fed, code_of, coded, decoded, ended, enter, fed, feeds, ones, start
+from Rattle.h2_core.types use huffman-tables-TREE
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from native.Bool use eqb, of_all_below, ltb
+from native.List use get_or
+from native.Nat use div-one
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub split {ℓ} : {Goal : Type ℓ} (test : Bool) → (test ≡ true → Goal) → (test ≡ false → Goal) → Goal
+split true if_true if_false = if_true refl
+split false if_true if_false = if_false refl
+
+abbrev pub path : (node : ℕ) → List ℕ
+path node = let it = get_or paths node (0, 0) in low_bits it.1 it.0
+
+-- Where each step leads, in terms of the RFC's codes.
+abbrev lands : (place child : ℕ) → List ℕ
+lands place child = cond (ltb child 256) (path child) (code_of (child - 256))
+
+pub same : (xs ys : List ℕ) → Bool
+same [] [] = true
+same (x ∷ xs) (y ∷ ys) = eqb x y && same xs ys
+same _ _ = false
+
+pub equal : (xs ys : List ℕ) → same xs ys ≡ true → xs ≡ ys
+unfolding same
+equal [] [] _ = refl
+equal [] (_ ∷ _) is = grind only is
+equal (_ ∷ _) [] is = grind only is
+equal (x ∷ xs) (y ∷ ys) is = grind (equal xs ys)
+
+steps : (place : ℕ) → place < 512
+    → lands place (get_or huffman-tables-TREE place 512) ≡ path (place / 2) ++ [ place % 2 ]
+unfolding low_bits same
+steps place inside =
+    equal _ _ (of_all_below 512
+      (λ place. same (lands place (get_or huffman-tables-TREE place 512)) (path (place / 2) ++ [ place % 2 ])) refl
+      place inside)
+
+-- A step at a node of the tree gives a node of the tree, and the bits so far are still those of the text and the node.
+Says : List ℕ → Walk → Type 0
+Says before (Some (node, out)) = (before ≡ coded out ++ path node) × (node < 256) × AreBytes out
+Says before None = ⊤
+
+pub coded_last : (text : List ℕ) (symbol : ℕ) → coded (text ++ [ symbol ]) ≡ coded text ++ code_of symbol
+unfolding coded
+coded_last [] symbol = grind only (append-nil)
+coded_last (_ ∷ text) symbol = grind only (coded_last text symbol, append_assoc)
+
+bytes_last : (text : List ℕ) (symbol : ℕ) → AreBytes text → symbol < 256 → AreBytes (text ++ [ symbol ])
+unfolding AreBytes
+bytes_last [] symbol are small = (small, tt)
+bytes_last (_ ∷ text) symbol are small = (are.0, bytes_last text symbol are.1 small)
+
+no_path : path 0 ≡ []
+unfolding low_bits
+no_path = refl
+
+says_more : (before : List ℕ) (walk : Walk) (bit : ℕ) → bit < 2 → Says before walk → Says (before ++ [ bit ]) (fed walk bit)
+unfolding Says
+says_more before None bit small says = says
+says_more before (Some (node, out)) bit small says =
+    let place = node * 2 + bit in
+    let child = get_or huffman-tables-TREE place 512 in
+    let half : place / 2 ≡ node = omega in
+    let last : place % 2 ≡ bit = omega in
+    split (ltb child 256)
+      (λ is. grind (steps place omega, half, last, says, append_assoc, is))
+      (λ is. split (ltb child 512)
+        (λ leaf. grind (steps place omega, half, last, says, append_assoc, is, leaf, no_path, append-nil,
+          coded_last out (child - 256), bytes_last out (child - 256)))
+        (λ leaf. grind (is, leaf)))
+
+pub fed_together : (walk : Walk) (front back : List ℕ) → feeds walk (front ++ back) ≡ feeds (feeds walk front) back
+unfolding feeds
+fed_together walk [] back = refl
+fed_together walk (bit ∷ front) back = fed_together (fed walk bit) front back
+
+one_byte : (walk : Walk) (byte : ℕ) → feeds walk (low_bits 8 byte) ≡ byte_fed walk byte
+unfolding feeds low_bits
+one_byte walk byte = ap (λ last. fed (fed (fed (fed (fed (fed (fed (fed walk (byte / 128 % 2)) (byte / 64 % 2))
+    (byte / 32 % 2)) (byte / 16 % 2)) (byte / 8 % 2)) (byte / 4 % 2)) (byte / 2 % 2)) (last % 2)) (div-one byte)
+
+pub by_bits : (walk : Walk) (bytes : List ℕ) → bytes_fed walk bytes ≡ feeds walk (bits bytes)
+unfolding feeds bytes_fed bits
+by_bits walk [] = refl
+by_bits walk (byte ∷ bytes) =
+    grind only (by_bits (byte_fed walk byte) bytes, fed_together walk (low_bits 8 byte) (bits bytes),
+      one_byte walk byte)
+
+unfoldable AreBits : List ℕ → Type 0
+AreBits [] = ⊤
+AreBits (bit ∷ later) = (bit < 2) × AreBits later
+
+says_all : (before later : List ℕ) (walk : Walk) → AreBits later → Says before walk
+    → Says (before ++ later) (feeds walk later)
+unfolding feeds AreBits
+says_all before [] walk are says = grind only (append-nil, says)
+says_all before (bit ∷ later) walk are says =
+    grind only (says_all (before ++ [ bit ]) later (fed walk bit) are.1 (says_more before walk bit are.0 says),
+      append_assoc)
+
+
+ends_in_bits : (bytes : List ℕ) → AreBits (bits bytes)
+unfolding AreBits bits low_bits
+ends_in_bits [] = tt
+ends_in_bits (byte ∷ bytes) =
+    (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, ends_in_bits bytes))))))))
+
+-- ---- The other way: the codes lead to their symbols
+
+-- What is already in the text changes nothing.
+under : (front : List ℕ) → Walk → Walk
+under front None = None
+under front (Some (node, out)) = Some (node, front ++ out)
+
+fed_under : (front : List ℕ) (walk : Walk) (bit : ℕ) → fed (under front walk) bit ≡ under front (fed walk bit)
+unfolding under
+fed_under front None bit = refl
+fed_under front (Some (node, out)) bit = grind (append_assoc)
+
+feeds_under : (front : List ℕ) (walk : Walk) (later : List ℕ)
+    → feeds (under front walk) later ≡ under front (feeds walk later)
+unfolding feeds
+feeds_under front walk [] = refl
+feeds_under front walk (bit ∷ later) = grind only (feeds_under front (fed walk bit) later, fed_under front walk bit)
+
+ends_at : Walk → (symbol : ℕ) → Bool
+ends_at (Some (node, out)) symbol = eqb node 0 && same out [ symbol ]
+ends_at None _ = false
+
+at_its_end : (walk : Walk) (symbol : ℕ) → ends_at walk symbol ≡ true → walk ≡ Some (0, [ symbol ])
+unfolding ends_at
+at_its_end (Some (node, out)) symbol is = grind (equal out [ symbol ])
+at_its_end None symbol is = grind only is
+
+leads : (symbol : ℕ) → symbol < 256 → feeds start (code_of symbol) ≡ Some (0, [ symbol ])
+unfolding feeds low_bits ends_at same
+leads symbol small =
+    at_its_end _ symbol (of_all_below 256 (λ symbol. ends_at (feeds start (code_of symbol)) symbol) refl symbol small)
+
+lead_all : (text : List ℕ) → AreBytes text → feeds start (coded text) ≡ Some (0, text)
+unfolding coded AreBytes feeds under
+lead_all [] are = refl
+lead_all (symbol ∷ text) are =
+    grind (fed_together start (code_of symbol) (coded text), leads symbol are.0, lead_all text are.1,
+      feeds_under [ symbol ] start (coded text))
+
+-- ---- The padding
+
+-- After fewer than eight 1s the walk is at the node with that number, whose path they are.
+pads : (count : ℕ) (text : List ℕ) → count < 8 → feeds (Some (0, text)) (ones count) ≡ Some (count, text)
+unfolding feeds ones
+pads zero text small = refl
+pads (suc zero) text small = refl
+pads (suc (suc zero)) text small = refl
+pads (suc (suc (suc zero))) text small = refl
+pads (suc (suc (suc (suc zero)))) text small = refl
+pads (suc (suc (suc (suc (suc zero))))) text small = refl
+pads (suc (suc (suc (suc (suc (suc zero)))))) text small = refl
+pads (suc (suc (suc (suc (suc (suc (suc zero))))))) text small = refl
+pads (suc (suc (suc (suc (suc (suc (suc (suc count)))))))) text small = absurd omega
+
+padding : (count : ℕ) → count < 8 → path count ≡ ones count
+unfolding low_bits ones
+padding zero small = refl
+padding (suc zero) small = refl
+padding (suc (suc zero)) small = refl
+padding (suc (suc (suc zero))) small = refl
+padding (suc (suc (suc (suc zero)))) small = refl
+padding (suc (suc (suc (suc (suc zero))))) small = refl
+padding (suc (suc (suc (suc (suc (suc zero)))))) small = refl
+padding (suc (suc (suc (suc (suc (suc (suc zero))))))) small = refl
+padding (suc (suc (suc (suc (suc (suc (suc (suc count)))))))) small = absurd omega
+
+at_start : Says [] start
+unfolding Says coded low_bits AreBytes
+at_start = grind
+
+read_back : (text : List ℕ) (before : List ℕ) (walk : Walk) → Says before walk → ended walk ≡ Some text
+    → AreBytes text × (count : ℕ) × (count < 8) × before ≡ coded text ++ ones count
+unfolding Says
+read_back text before None says is = absurd cc
+read_back text before (Some (node, out)) says is =
+    let small : node < 8 = grind is in
+    let same_text : out ≡ text = grind is in
+    (grind (same_text, says), node, small, grind (same_text, says, padding node small))
+
+pub decodes_the_code : DecodesTheCode
+decodes_the_code text bytes =
+    (λ is. read_back text (bits bytes) (feeds start (bits bytes))
+        (says_all [] (bits bytes) start (ends_in_bits bytes) at_start) (ap ended (sym (by_bits start bytes)) ∙ is),
+      λ (are, count, small, is).
+        grind (by_bits start bytes, fed_together start (coded text) (ones count), lead_all text are,
+          pads count text small, is))

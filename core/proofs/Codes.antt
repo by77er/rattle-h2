@@ -1,0 +1,86 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Codes {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero
+from Rattle.h2_core.crate.contracts {𝓁} use huffman-tables-CODES-value, huffman-tables-LENGTHS-value
+from Rattle.h2_core.crate.needs {𝓁} use
+    huffman-decode-returns-goal, huffman-decode-returns-in_err-node-goal, huffman-decode-loop-byte-preserved-goal,
+    huffman-encode-loop-left-init-goal, huffman-encode-loop-left-preserved-goal, huffman-encode-returns-goal,
+    huffman-encode-loop-packer-init-goal, huffman-encode-loop-packer-preserved-goal,
+    huffman-encode-loop-symbol-init-goal, huffman-encode-loop-symbol-preserved-goal,
+    huffman-impl-Packer-push-returns-goal
+from Rattle.h2_core.crate.proofs.BitLaws use bits_together, one_more
+from Rattle.h2_core.specs.Bits use bits, low_bits
+from Rattle.h2_core.specs.Huffman use Walk, byte_fed, bytes_fed, code_of, coded, ended, ones
+from Rattle.h2_core.specs.HuffmanCode use codes
+from RattleGenerated.Prelude use None, Some, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, inl, inr
+from native.Bool use eq_of_all_below
+from native.List use get_elem?-eq-get_or, get_or
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use refl
+
+pub same_codes : (symbol : ℕ) → symbol < 256
+    → get_or huffman-tables-CODES-value symbol 0 ≡ (get_or codes symbol (0, 0)).0
+same_codes = eq_of_all_below 256 _ (λ symbol. (get_or codes symbol (0, 0)).0) refl
+
+pub same_lengths : (symbol : ℕ) → symbol < 256
+    → get_or huffman-tables-LENGTHS-value symbol 0 ≡ (get_or codes symbol (0, 0)).1
+same_lengths = eq_of_all_below 256 _ (λ symbol. (get_or codes symbol (0, 0)).1) refl
+
+short_codes : (symbol : ℕ) → symbol < 256 → get_or huffman-tables-LENGTHS-value symbol 0 - 30 ≡ 0
+short_codes = eq_of_all_below 256 _ (λ _. 0) refl
+
+stuck : (bytes : List ℕ) → bytes_fed None bytes ≡ None
+unfolding bytes_fed
+stuck [] = refl
+stuck (_ ∷ bytes) = stuck bytes
+
+pub one_more_one : (count : ℕ) → ones count ++ [ 1 ] ≡ ones (suc count)
+unfolding ones
+one_more_one zero = refl
+one_more_one (suc count) = grind only (one_more_one count)
+
+pub huffman-decode-returns-in_err-node : huffman-decode-returns-in_err-node-goal
+unfolding bytes_fed
+huffman-decode-returns-in_err-node known = grind (stuck)
+
+pub huffman-decode-loop-byte-preserved : huffman-decode-loop-byte-preserved-goal
+unfolding bytes_fed
+huffman-decode-loop-byte-preserved known = grind
+
+pub huffman-decode-returns : huffman-decode-returns-goal
+unfolding bytes_fed
+huffman-decode-returns known = grind
+
+pub huffman-impl-Packer-push-returns : huffman-impl-Packer-push-returns-goal
+unfolding bits low_bits
+huffman-impl-Packer-push-returns known =
+    let self = known.args.self.old in
+    grind (one_more self.count self.last known.args.bit known.requires, bits_together, append_assoc, append-nil)
+
+pub huffman-encode-loop-symbol-init : huffman-encode-loop-symbol-init-goal
+unfolding bits low_bits
+huffman-encode-loop-symbol-init known = grind
+
+pub huffman-encode-loop-left-init : huffman-encode-loop-left-init-goal
+unfolding coded
+huffman-encode-loop-left-init known =
+    grind (same_codes, same_lengths, short_codes, get_elem?-eq-get_or, append_assoc)
+
+pub huffman-encode-loop-left-preserved : huffman-encode-loop-left-preserved-goal
+unfolding low_bits
+huffman-encode-loop-left-preserved known = grind (append_assoc)
+
+pub huffman-encode-loop-symbol-preserved : huffman-encode-loop-symbol-preserved-goal
+unfolding low_bits
+huffman-encode-loop-symbol-preserved known = grind (append-nil)
+
+pub huffman-encode-loop-packer-init : huffman-encode-loop-packer-init-goal
+unfolding coded ones
+huffman-encode-loop-packer-init known = grind (append-nil)
+
+pub huffman-encode-loop-packer-preserved : huffman-encode-loop-packer-preserved-goal
+huffman-encode-loop-packer-preserved known = grind (one_more_one, append_assoc)
+
+pub huffman-encode-returns : huffman-encode-returns-goal
+unfolding low_bits
+huffman-encode-returns known = grind (append-nil)

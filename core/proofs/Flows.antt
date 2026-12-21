@@ -1,0 +1,8 @@
+from Rattle.h2_core.specs.Flow use Event, History, IsBalanced, Moves, granted, grants, spends, spent
+from std.List use [], ◌∷◌
+
+pub is_balanced : IsBalanced
+unfolding History grants spends
+is_balanced old new [] same = grind
+is_balanced old new (granted by ∷ later) (next, step, rest) = grind (is_balanced next new later rest)
+is_balanced old new (spent count ∷ later) (next, step, rest) = grind (is_balanced next new later rest)

@@ -1,0 +1,64 @@
+-- RFC 9113, 5.1, for a server that never pushes.
+from Rattle.h2_core.types use
+    Abort, Closed, Content, Credit, Fields, HalfClosedLocal, HalfClosedRemote, Idle, OfConnection, OfStream, Open,
+    Rank, fault-Fault as Fault, phase-Act as Act, phase-Phase as Phase
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ℕ, ◌≡◌, ◌⊎◌
+from std.Bool use Bool, cond, false, true
+
+-- ---- What the code computes
+
+abbrev pub after_receiving : Phase → Act → (stream : ℕ) → Result Phase Fault
+after_receiving phase Rank _ = Ok phase
+after_receiving Idle (Fields ends) _ = Ok (cond ends HalfClosedRemote Open)
+after_receiving Idle _ _ = Err (OfConnection 1)
+after_receiving Open (Fields ends) _ = Ok (cond ends HalfClosedRemote Open)
+after_receiving Open (Content ends) _ = Ok (cond ends HalfClosedRemote Open)
+after_receiving HalfClosedLocal (Fields ends) _ = Ok (cond ends Closed HalfClosedLocal)
+after_receiving HalfClosedLocal (Content ends) _ = Ok (cond ends Closed HalfClosedLocal)
+after_receiving HalfClosedRemote (Fields _) stream = Err (OfStream stream 5)
+after_receiving HalfClosedRemote (Content _) stream = Err (OfStream stream 5)
+after_receiving Closed (Fields _) _ = Err (OfConnection 5)
+after_receiving Closed (Content _) stream = Err (OfStream stream 5)
+after_receiving _ Abort _ = Ok Closed
+after_receiving phase Credit _ = Ok phase
+
+abbrev pub after_sending : Phase → Act → Option Phase
+after_sending phase Rank = Some phase
+after_sending Idle _ = None
+after_sending Closed _ = None
+after_sending _ Abort = Some Closed
+after_sending phase Credit = Some phase
+after_sending Open (Fields ends) = Some (cond ends HalfClosedLocal Open)
+after_sending Open (Content ends) = Some (cond ends HalfClosedLocal Open)
+after_sending HalfClosedRemote (Fields ends) = Some (cond ends Closed HalfClosedRemote)
+after_sending HalfClosedRemote (Content ends) = Some (cond ends Closed HalfClosedRemote)
+after_sending HalfClosedLocal _ = None
+
+-- ---- What the RFC says, written from Figure 2 and its text, and not from the functions above
+
+-- A frame that carries END_STREAM, and one that doesn't but may be sent on a stream that its sender hasn't ended.
+data Carries : Act → (ends : Bool) → Type 0 where
+  fields : (ends : Bool) → Carries (Fields ends) ends
+  content : (ends : Bool) → Carries (Content ends) ends
+
+-- What a frame from the client does.
+data Receives : Phase → Act → Phase → Type 0 where
+  opens : Receives Idle (Fields false) Open
+  opens_and_ends : Receives Idle (Fields true) HalfClosedRemote
+  goes_on : {act : Act} → Carries act false → Receives Open act Open
+  ends_its_part : {act : Act} → Carries act true → Receives Open act HalfClosedRemote
+  goes_on_alone : {act : Act} → Carries act false → Receives HalfClosedLocal act HalfClosedLocal
+  ends_last : {act : Act} → Carries act true → Receives HalfClosedLocal act Closed
+  resets : {phase : Phase} → (phase ≡ Idle → ⊥) → Receives phase Abort Closed
+  credits : {phase : Phase} → (phase ≡ Idle → ⊥) → Receives phase Credit phase
+  ranks : {phase : Phase} → Receives phase Rank phase
+
+-- What a frame from this server does.
+data Sends : Phase → Act → Phase → Type 0 where
+  goes_on : {act : Act} → Carries act false → Sends Open act Open
+  ends_its_part : {act : Act} → Carries act true → Sends Open act HalfClosedLocal
+  goes_on_alone : {act : Act} → Carries act false → Sends HalfClosedRemote act HalfClosedRemote
+  ends_last : {act : Act} → Carries act true → Sends HalfClosedRemote act Closed
+  resets : {phase : Phase} → (phase ≡ Idle → ⊥) → (phase ≡ Closed → ⊥) → Sends phase Abort Closed
+  credits : {phase : Phase} → (phase ≡ Idle → ⊥) → (phase ≡ Closed → ⊥) → Sends phase Credit phase
+  ranks : {phase : Phase} → Sends phase Rank phase

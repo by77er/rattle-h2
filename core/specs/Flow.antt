@@ -1,0 +1,38 @@
+-- Flow control (RFC 9113, 5.2 and 6.9).
+from Rattle.h2_core.types use flow-Window as Window
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+
+-- What may be sent, if windows start with this size. It is 0 if the window is below zero.
+abbrev pub room : (start : ℕ) → Window → ℕ
+room start window = start + window.above - window.below
+
+pub data Event : Type 0 where
+  -- A WINDOW_UPDATE frame from the peer.
+  granted : ℕ → Event
+  -- Bytes that were sent.
+  spent : ℕ → Event
+
+-- `above - below` goes up by what is granted, and down by what is spent.
+abbrev pub Moves : Event → (old new : Window) → Type 0
+Moves (granted by) old new = new.above + old.below ≡ old.above + new.below + by
+Moves (spent count) old new = new.above + old.below + count ≡ old.above + new.below
+
+unfoldable pub History : List Event → (old new : Window) → Type 0
+History [] old new = new ≡ old
+History (event ∷ later) old new = (next : Window) × Moves event old next × History later next new
+
+unfoldable pub grants : List Event → ℕ
+grants [] = 0
+grants (granted by ∷ later) = by + grants later
+grants (spent _ ∷ later) = grants later
+
+unfoldable pub spends : List Event → ℕ
+spends [] = 0
+spends (granted _ ∷ later) = spends later
+spends (spent count ∷ later) = count + spends later
+
+-- A window that began empty knows exactly what was granted and what was sent.
+abbrev pub IsBalanced : Type 0
+IsBalanced = (old new : Window) (events : List Event) → History events old new
+    → new.above + old.below + spends events ≡ old.above + new.below + grants events

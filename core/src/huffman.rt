@@ -1,0 +1,106 @@
+//! The Huffman code of HPACK (RFC 7541, 5.2 and Appendix B).
+
+pub mod tables;
+
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+ghost { from Rattle.h2_core.specs.Bits use bits, low_bits };
+ghost { from Rattle.h2_core.specs.Huffman use byte_fed, coded, code_of, decoded, fed, ones };
+
+use std::vec::Vec;
+use tables::{CODES, LENGTHS, TREE};
+
+/// Goes down the tree by one bit. At a leaf it adds the symbol, and starts at the root again.
+fn feed(node: u16, bit: u8, out: &mut Vec<u8>) -> Option<u16>
+    requires { (node < 256) × (bit < 2) }
+    ensures { fed (Some (node, out.old)) bit ≡ elim result [ Some next ↦ Some (next, out.new) | None ↦ None ] }
+    ensures small { (next : ℕ) → result ≡ Some next → next < 256 }
+{
+    let child = TREE[node as usize * 2 + bit as usize];
+    if child < 256 {
+        return Some(child);
+    }
+    if child >= 512 {
+        return None;
+    }
+    out.push((child - 256) as u8);
+    Some(0)
+}
+
+fn feed_byte(node: u16, byte: u8, out: &mut Vec<u8>) -> Option<u16>
+    requires { node < 256 }
+    ensures {
+        byte_fed (Some (node, out.old)) byte
+        ≡ elim result [ Some next ↦ Some (next, out.new) | None ↦ None ]
+    }
+    ensures small { (next : ℕ) → result ≡ Some next → next < 256 }
+{
+    let node = feed(node, byte / 128 % 2, out)?;
+    let node = feed(node, byte / 64 % 2, out)?;
+    let node = feed(node, byte / 32 % 2, out)?;
+    let node = feed(node, byte / 16 % 2, out)?;
+    let node = feed(node, byte / 8 % 2, out)?;
+    let node = feed(node, byte / 4 % 2, out)?;
+    let node = feed(node, byte / 2 % 2, out)?;
+    feed(node, byte % 2, out)
+}
+
+/// The text of a string's code. It is none if the code has the symbol EOS, or ends with anything but fewer than eight 1s.
+pub fn decode(bytes: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ decoded bytes.now }
+{
+    let mut out = Vec::new();
+    let mut node = 0;
+    for &byte in bytes {
+        node = feed_byte(node, byte, &mut out)?;
+    }
+    if node < 8 { Some(out) } else { None }
+}
+
+/// Bits on their way into bytes. The last byte isn't full yet.
+struct Packer {
+    out: Vec<u8>,
+    last: u8,
+    count: u8,
+    ghost small: { (count < 8) × (last < 2 ^ count) },
+}
+
+impl Packer {
+    fn push(&mut self, bit: u8)
+        requires { bit < 2 }
+        ensures {
+            bits self.new.out ++ low_bits self.new.count self.new.last
+            ≡ (bits self.old.out ++ low_bits self.old.count self.old.last) ++ [ bit ]
+        }
+        ensures count { self.new.count ≡ cond (eqb self.old.count 7) 0 (self.old.count + 1) }
+    {
+        let last = self.last * 2 + bit;
+        if self.count == 7 {
+            self.out.push(last);
+            self.last = 0;
+            self.count = 0;
+        } else {
+            self.last = last;
+            self.count += 1;
+        }
+    }
+}
+
+/// A text's code, with 1s up to the next whole byte.
+pub fn encode(text: &[u8]) -> Vec<u8>
+    ensures { (count : ℕ) × (count < 8) × bits result ≡ coded text.now ++ ones count }
+{
+    let mut packer = Packer { out: Vec::new(), last: 0, count: 0 };
+    for &symbol in text {
+        let code = CODES[symbol as usize];
+        let mut left = LENGTHS[symbol as usize] as u32;
+        while left > 0 {
+            left -= 1;
+            packer.push(((code >> left) % 2) as u8);
+        }
+    }
+    while packer.count > 0 {
+        packer.push(1);
+    }
+    packer.out
+}

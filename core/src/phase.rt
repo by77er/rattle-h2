@@ -1,0 +1,72 @@
+//! The states of a stream (RFC 9113, 5.1), without those of a server push.
+
+ghost { from Rattle.h2_core.specs.Phases use after_receiving, after_sending };
+
+use crate::fault::{Fault, PROTOCOL_ERROR, STREAM_CLOSED};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Idle,
+    Open,
+    /// This side has ended its part.
+    HalfClosedLocal,
+    /// The peer has ended its part.
+    HalfClosedRemote,
+    Closed,
+}
+
+/// What a frame does to its stream. Whether a frame ends the peer's part or this side's is the `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// HEADERS
+    Fields(bool),
+    /// DATA
+    Content(bool),
+    /// RST_STREAM
+    Abort,
+    /// WINDOW_UPDATE
+    Credit,
+    /// PRIORITY
+    Rank,
+}
+
+/// The state after a frame from the client, or the error that the RFC asks for.
+pub fn receive(phase: Phase, act: Act, stream: u32) -> Result<Phase, Fault>
+    ensures { result ≡ after_receiving phase act stream }
+{
+    match (phase, act) {
+        (_, Act::Rank) => Ok(phase),
+        (Phase::Idle, Act::Fields(ends)) => Ok(if ends { Phase::HalfClosedRemote } else { Phase::Open }),
+        (Phase::Idle, _) => Err(Fault::OfConnection(PROTOCOL_ERROR)),
+        (Phase::Open, Act::Fields(ends) | Act::Content(ends)) => {
+            Ok(if ends { Phase::HalfClosedRemote } else { Phase::Open })
+        }
+        (Phase::HalfClosedLocal, Act::Fields(ends) | Act::Content(ends)) => {
+            Ok(if ends { Phase::Closed } else { Phase::HalfClosedLocal })
+        }
+        (Phase::HalfClosedRemote, Act::Fields(_) | Act::Content(_)) => Err(Fault::OfStream(stream, STREAM_CLOSED)),
+        (Phase::Closed, Act::Fields(_)) => Err(Fault::OfConnection(STREAM_CLOSED)),
+        (Phase::Closed, Act::Content(_)) => Err(Fault::OfStream(stream, STREAM_CLOSED)),
+        (_, Act::Abort) => Ok(Phase::Closed),
+        (_, Act::Credit) => Ok(phase),
+    }
+}
+
+/// The state after this side has sent a frame, or none if it may not send it.
+pub fn send(phase: Phase, act: Act) -> Option<Phase>
+    ensures { result ≡ after_sending phase act }
+{
+    match (phase, act) {
+        (_, Act::Rank) => Some(phase),
+        (Phase::Idle | Phase::Closed, _) => None,
+        (_, Act::Abort) => Some(Phase::Closed),
+        (_, Act::Credit) => Some(phase),
+        (Phase::Open, Act::Fields(ends) | Act::Content(ends)) => {
+            Some(if ends { Phase::HalfClosedLocal } else { Phase::Open })
+        }
+        (Phase::HalfClosedRemote, Act::Fields(ends) | Act::Content(ends)) => {
+            Some(if ends { Phase::Closed } else { Phase::HalfClosedRemote })
+        }
+        (Phase::HalfClosedLocal, Act::Fields(_) | Act::Content(_)) => None,
+    }
+}
