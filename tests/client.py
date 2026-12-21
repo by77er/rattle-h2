@@ -350,9 +350,28 @@ def bomb():
     assert client.over in (h2.errors.ErrorCodes.ENHANCE_YOUR_CALM, "closed"), client.over
 
 
+
+def quiet():
+    """A client that connects and says nothing, and one that stops asking, are let go after five quiet seconds."""
+    silent = socket.create_connection(("127.0.0.1", PORT), timeout=20)
+    client = Client()
+    client.finish(client.request("/"))
+    began = time.time()
+    while client.pump():
+        pass
+    took = time.time() - began
+    # A GOAWAY came before the end. Its code is NO_ERROR, which is 0, so `over` can't tell it from a plain close.
+    assert client.core.state_machine.state == h2.connection.ConnectionState.CLOSED, client.over
+    assert 4.5 < took < 8, took
+    silent.settimeout(5)
+    while silent.recv(65536):
+        pass
+    silent.close()
+
+
 CHECKS = [
     hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset, rapid_reset_slow, slow_leavers,
-    leaving_costs_come_back, crowd, late_trailers, last_never_rises, wrong_response, large_fields, bomb,
+    leaving_costs_come_back, crowd, late_trailers, last_never_rises, wrong_response, large_fields, bomb, quiet,
 ]
 
 random.seed(7)

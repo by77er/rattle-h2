@@ -1,12 +1,22 @@
 //! Where a connection learns the time.
 //!
-//! The time only matters for requests that clients give up: the patience for those comes back with it.
+//! The patience for requests that clients give up comes back with it, and a connection that is quiet for too long ends.
 
+use std::boxed::Box;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Instant;
+
+/// A future that ends once some time has passed.
+pub type Alarm = Pin<Box<dyn Future<Output = ()> + Drop + Send>>;
 
 /// Gives how many milliseconds have passed since some time that never changes. It never goes back.
 pub trait Clock {
     fn millis(&self) -> u64;
+
+    /// An alarm that rings after this many milliseconds, if this clock can wait. A clock that can't gives none, and then a
+    /// connection never ends for being quiet.
+    fn alarm(&self, millis: u64) -> Option<Alarm>;
 }
 
 /// The time on this computer, counted from when it was made.
@@ -29,5 +39,10 @@ impl Clock for Since {
     fn millis(&self) -> u64 {
         let millis = self.begun.elapsed().as_millis();
         if millis > u64::MAX as u128 { u64::MAX } else { millis as u64 }
+    }
+
+    /// It has no runtime to wait with.
+    fn alarm(&self, _millis: u64) -> Option<Alarm> {
+        None
     }
 }

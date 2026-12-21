@@ -55,6 +55,14 @@ impl<T: Transport + Drop> Server<T> {
         Server { drive: Drive::new(transport, State::new(patience), Box::new(clock)) }
     }
 
+    /// Ends the connection in good order once it has been quiet for this many milliseconds: no stream open, no request
+    /// that the program still holds, and nothing read. That also covers a client that connects and never asks. It needs a
+    /// clock that can wait (`Clock::alarm`); `Server::new`'s can't, so there it changes nothing.
+    pub fn idle(mut self, millis: u64) -> Server<T> {
+        self.drive.set_idle(millis);
+        self
+    }
+
     pub fn control(&self) -> Control {
         Control { state: self.drive.state.clone() }
     }

@@ -298,6 +298,13 @@ impl State {
         self.core.pass(now);
     }
 
+    /// Whether no stream is open and the program holds no request.
+    #[total]
+    #[never_panics]
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.core.open_streams() == 0 && self.boxes.len() == 0
+    }
+
     /// Whether the connection has said that it takes no more requests, and those it had are answered.
     #[total]
     #[never_panics]

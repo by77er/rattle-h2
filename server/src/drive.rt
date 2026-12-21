@@ -1,6 +1,6 @@
 //! Moves the bytes of a connection, for a server or a client.
 
-use crate::clock::Clock;
+use crate::clock::{Alarm, Clock};
 use crate::lock::Lock;
 use crate::mailbox::{State, Step};
 use crate::request::with;
@@ -46,14 +46,23 @@ pub(crate) struct Drive<T: Transport + Drop> {
     /// Why nothing can be written any more, if that is so.
     broken: Option<io::Error>,
     is_closed: bool,
+    /// After how many quiet milliseconds the connection ends, if at all.
+    idle: Option<u64>,
+    /// When the connection was last heard from or busy.
+    heard: u64,
+    alarm: Option<Alarm>,
     ghost within: { (used ≤ length input) × (written ≤ length output) },
 }
 
 impl<T: Transport + Drop> Drive<T> {
     pub(crate) fn new(transport: T, state: State, clock: Box<dyn Clock + Drop + Send>) -> Drive<T> {
+        let heard = clock.millis();
         Drive {
             transport,
             clock,
+            idle: None,
+            heard,
+            alarm: None,
             state: Arc::new(Lock::new(state)),
             input: Vec::new(),
             used: 0,
@@ -63,6 +72,44 @@ impl<T: Transport + Drop> Drive<T> {
             broken: None,
             is_closed: false,
         }
+    }
+
+    /// Ends the connection in good order once it has been quiet for this many milliseconds: no stream open, no request held by
+    /// the program, and nothing read. It needs a clock that can wait.
+    pub(crate) fn set_idle(&mut self, millis: u64) {
+        self.idle = Some(millis);
+    }
+
+    /// Whether the time to be quiet is over, so that the connection now leaves. Otherwise the alarm wakes this task in time.
+    #[partial]
+    #[unconfined]
+    fn poll_idle(&mut self, context: &mut Context<'_>) -> bool {
+        let Some(idle) = self.idle else {
+            return false;
+        };
+        let now = self.clock.millis();
+        if !self.state.with(|state| total_if { ⊤ } panics_only_if { ⊥ } { state.is_quiet() }) {
+            self.heard = now;
+            self.alarm = None;
+            return false;
+        }
+        let quiet = now.saturating_sub(self.heard);
+        if quiet >= idle {
+            self.alarm = None;
+            with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.leave(wakers) });
+            return true;
+        }
+        if self.alarm.is_none() {
+            self.alarm = self.clock.alarm(idle - quiet);
+        }
+        if let Some(alarm) = &mut self.alarm {
+            if alarm.as_mut().poll(context).is_ready() {
+                // Look again: the time may be over now.
+                self.alarm = None;
+                return true;
+            }
+        }
+        false
     }
 
     /// The next request, or how the connection ended if that was an error, and then nothing.
@@ -120,11 +167,16 @@ impl<T: Transport + Drop> Drive<T> {
                         with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.end(CANCEL, wakers) });
                         self.over = Some(NO_ERROR);
                     }
-                    Poll::Ready(Ok(_)) => {}
+                    Poll::Ready(Ok(_)) => {
+                        self.heard = self.clock.millis();
+                    }
                     Poll::Ready(Err(error)) => return Poll::Ready(Some(Err(self.lose(error)))),
                     Poll::Pending => {
                         if let Some(error) = self.broken.take() {
                             return Poll::Ready(Some(Err(self.lose(error))));
+                        }
+                        if self.poll_idle(context) {
+                            continue;
                         }
                         let waker = context.waker().clone();
                         if with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.wait_for_output(waker, wakers) }) {

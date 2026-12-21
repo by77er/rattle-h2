@@ -20,7 +20,7 @@ pub mod request;
 pub mod server;
 mod wakers;
 
-pub use clock::{Clock, Since};
+pub use clock::{Alarm, Clock, Since};
 pub use drive::Error;
 pub use h2_core::fault;
 pub use h2_core::hpack::table::Field;
