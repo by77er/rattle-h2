@@ -1,10 +1,68 @@
 # rattle-h2
 
-An HTTP/2 server for [Rattle](https://github.com/anthropics/rattle), with proofs. Bodies are streams both ways, with trailers and
-resets. It runs over any transport, and starts no tasks of its own. [`examples/hello`](examples/hello/src/main.rt) is a whole
-server. The protocol core can also be a client; its part on sockets is still to come. [VERIFICATION.md](VERIFICATION.md) lists what is proved, what is only tested, and what isn't here.
+HTTP/2 (RFC 9113, with HPACK, RFC 7541) for [Rattle](https://github.com/anthropics/rattle): a server and a client, with proofs.
+Bodies are streams both ways, with trailers and resets. It runs over any byte stream that implements
+[`rattle_transport::Transport`](https://github.com/by77er/rattle-transport), such as a TCP socket or a TLS session, and starts no
+tasks of its own, so it works with any executor. [VERIFICATION.md](VERIFICATION.md) lists what is proved, what is only tested,
+and what isn't here.
 
-`tests/all.sh` checks the proofs and tries the example. `tests/mutations.py` breaks the code on purpose.
+**This is a research project.** It is unofficial, and not affiliated with or endorsed by Anthropic. It is built on Rattle, a
+research preview with known holes, and isn't meant for production.
 
-Measured with h2load, with 32 connections and four threads, on a desktop with other work running: 83,000 requests a second one at a time,
-187,000 with 50 at once, and 1.4 GB/s of large bodies.
+## A server
+
+```rust
+use rattle_async::Handle;
+use rattle_h2::{Field, Request, Reset, Response, Server, Transport};
+
+fn field(name: &[u8], value: &[u8]) -> Field {
+    Field { name: name.to_vec(), value: value.to_vec() }
+}
+
+#[partial]
+#[unconfined]
+async fn answer(request: Request, response: Response) -> Result<(), Reset> {
+    match request.get(b":path") {
+        Some(b"/") => response.send(&[field(b":status", b"200")])?.end(b"Hello!\n").await,
+        _ => response.send_empty(&[field(b":status", b"404")]),
+    }
+}
+
+/// One connection. `accept` also moves its bytes, so keep calling it, and answer each request in a task of its own.
+#[partial]
+#[unconfined]
+async fn talk<T: Transport + Drop + Send + 'static>(handle: Handle, transport: T) {
+    let mut server = Server::new(transport);
+    while let Some(Ok((request, _body, response))) = server.accept().await {
+        let _task = handle.spawn(answer(request, response));
+    }
+}
+```
+
+[`examples/hello`](examples/hello/src/main.rt) is a whole server on [rattle-async](https://github.com/by77er/rattle-async): it
+listens, runs one task per connection and per request, streams bodies both ways, and lets go of connections that stay quiet
+(`Server::idle`). A handler reads a body with `body.next().await`, and streams a response, such as server-sent events, with
+`response.send(&fields)?` and then `send(bytes).await` for as long as it likes. `rattle_h2::client::connect` gives the client's
+side of a connection; `tests/both` uses it.
+
+The limits are fixed and proved: 100 open streams, 64 KiB of request fields, 64 KiB of unread body for one request and 1 MiB for
+a connection, and a Rapid Reset limit that a normal pace never reaches (`Patience`). VERIFICATION.md has the whole list.
+
+## Build and test
+
+You need Linux on x86-64 with AVX2, Bazel, and a built checkout of Rattle at commit
+[`3237c1496`](https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56), built as its README says, at
+`../ext/rattle/rattle` beside this repository, or named with `--override_module=rattle=/path/to/rattle/rattle`.
+
+```sh
+bazel build //core:h2_core //server:rattle_h2     # checks every proof
+tests/all.sh                                     # the proofs, then the example against our client, curl, h2spec and fuzzers
+python3 tests/mutations.py                       # breaks the code in 95 ways, and checks that a proof refuses each
+```
+
+`tests/all.sh` uses what it finds of these: `H2SPEC`, the program [h2spec](https://github.com/summerwind/h2spec); `WHEELS`, a
+folder with the wheels of `h2`, `hpack` and `hyperframe` from PyPI. The server listens on 127.0.0.1:7008.
+
+## Licence
+
+Apache-2.0, as Rattle. The HPACK tables and RFC 7541's examples are generated from the RFC's text by `tools/tables.py`.

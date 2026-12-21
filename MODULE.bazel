@@ -1,4 +1,4 @@
-"""rattle-h2: an HTTP/2 server on rattle-async, written and proved in Rattle."""
+"""rattle-h2: HTTP/2 for Rattle, server and client, written and proved in Rattle."""
 
 module(name = "rattle_h2")
 
@@ -16,11 +16,12 @@ local_path_override(
     path = "../rattle-transport",
 )
 
-# Only the examples and tests use this runtime.
+# Only the examples and tests use this runtime. For a checkout of it, pass --override_module=rattle_async=PATH.
 bazel_dep(name = "rattle_async", dev_dependency = True)
-local_path_override(
+git_override(
     module_name = "rattle_async",
-    path = "../rattle-async",
+    remote = "https://github.com/by77er/rattle-async.git",
+    commit = "a91e79102e41bffc6fee86b86f174dd1dff606d7",
 )
 
 # rules_rust reads only the root module's settings, so a module that uses this one needs these too. They are Rattle's
