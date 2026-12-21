@@ -1,0 +1,60 @@
+-- What an output says after one more frame or item.
+from Rattle.h2_core.crate.proofs.StreamLaws use none_above, none_below
+from Rattle.h2_core.specs.Blocks use AreShort, block_of
+from Rattle.h2_core.specs.Connections use Split, ends_flag
+from Rattle.h2_core.specs.Frames use head_bytes, head_of
+from Rattle.h2_core.specs.Items use
+    Adds, Carries, IsStream, Item, Works, WrittenAs, body_item, empty, fields_item, framed, other_item, other_too, own_too
+from Rattle.h2_core.specs.Streams use Between, at
+from Rattle.h2_core.types use hpack-table-Field as Field, stream-Stream as Stream
+from RattleGenerated.Prelude use Some, ℕ, ◌<◌, ◌≡◌, ◌≤◌
+from Prim.Native.Nat use suc, zero
+from native.List use drop, drop_left, length, lengths, take, take_left
+from std.Bool use Bool
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use refl, subst, sym
+
+-- What was added at the end stays there if something is skipped at the start.
+skipped : (skip : ℕ) (all more : List ℕ) → skip ≤ length all → drop skip (all ++ more) ≡ drop skip all ++ more
+skipped zero all more few = grind
+skipped (suc skip) [] more few = absurd (grind only few)
+skipped (suc skip) (one ∷ all) more few = grind (skipped skip all more (grind only few))
+
+longer : (skip : ℕ) (before old new more : List ℕ) → skip ≤ length (before ++ old) → new ≡ old ++ more
+    → drop skip (before ++ old) ++ more ≡ drop skip (before ++ new)
+longer skip before old new more few is =
+    grind only (is, append_assoc, skipped skip (before ++ old) more few)
+
+pub works : (kind flags id : ℕ) (payload old new : List ℕ) → 1 < kind → kind < 9 → flags < 256 → id < 4294967296
+    → length payload ≤ 16384 → new ≡ old ++ framed kind flags id payload → Works old new
+works kind flags id payload old new more less small low few is =
+    ( grind (lengths, is), λ items before skip inside carries.
+      subst (Carries items) (longer skip before old new (framed kind flags id payload) inside is)
+        (other_too {kind = kind} {flags = flags} {id = id} carries
+          (grind only more, grind only more, grind only less, grind only less, small, low, few, refl)) )
+
+pub adds_fields : (id : ℕ) (fields : List Field) (ends : Bool) (old new bytes : List ℕ) → IsStream id → AreShort fields
+    → Split id 1 (ends_flag ends) (block_of fields) bytes → new ≡ old ++ bytes → Adds (fields_item id fields ends) old new
+adds_fields id fields ends old new bytes real short split is =
+    (grind (lengths, is), λ items before skip inside carries. subst (Carries (items ++ [ fields_item id fields ends ])) (longer skip before old new bytes inside is)
+      (own_too {one = fields_item id fields ends} carries tt (real, short, split)))
+
+pub adds_body : (id : ℕ) (part_ : List ℕ) (ends : Bool) (old new : List ℕ) → IsStream id → length part_ ≤ 16384
+    → new ≡ old ++ framed 0 (ends_flag ends) id part_ → Adds (body_item id part_ ends) old new
+adds_body id part_ ends old new real few is =
+    (grind (lengths, is), λ items before skip inside carries. subst (Carries (items ++ [ body_item id part_ ends ])) (longer skip before old new (framed 0 (ends_flag ends) id part_) inside is)
+      (own_too {one = body_item id part_ ends} carries tt (real, few, refl)))
+
+-- The number of a stream that is there.
+pub in_range : (list : List Stream) (last id : ℕ) (one : Stream) → Between 0 list last → at list id ≡ Some one → last < 2147483648
+    → IsStream id
+in_range list last id one between is low =
+    (grind (none_below 0 last list id between, is), grind (none_above 0 last list id between, is, low))
+
+pub from_nothing : (one two : List ℕ) → Works [] one → Works one two → Carries [] two
+from_nothing one two first second = second.1 [] [] 0 grind (first.1 [] [] 0 grind empty)
+
+pub after_preface : (preface first all : List ℕ) → length preface ≡ 24 → all ≡ preface ++ first → Carries [] first
+    → (take 24 all ≡ preface) × Carries [] (drop 24 all)
+after_preface preface first all long is carries =
+    (grind only (is, long, take_left preface first), subst (Carries []) (grind only (is, long, drop_left preface first)) carries)

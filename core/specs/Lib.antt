@@ -10,6 +10,7 @@ pub mod Histories
 pub mod Hpack
 pub mod Huffman
 pub mod HuffmanCode
+pub mod Items
 pub mod Messages
 pub mod Numbers
 pub mod Phases

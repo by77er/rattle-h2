@@ -13,6 +13,7 @@ pub mod Histories
 pub mod HpackLaws
 pub mod HuffmanLaws
 pub mod HuffmanPaths
+pub mod ItemLaws
 pub mod MessageLaws
 pub mod Messages
 pub mod NumberLaws

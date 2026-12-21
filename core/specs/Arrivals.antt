@@ -148,7 +148,7 @@ Understands (Err _) event old new =
 -- One step that took something, once the preface is there: a whole frame, unless it was too long.
 abbrev pub Takes : (input : List ℕ) → (used : ℕ) → Event → (old new : Connection) → Type 0
 Takes input used event old new =
-    (old.failed ≡ None) × (9 ≤ length input) × (new.greeted ≡ true)
+    (old.failed ≡ None) × (9 ≤ length input) × (used ≤ length input) × (new.greeted ≡ true)
     × (((16384 < (read_head input).length) × (is_over event ≡ true) × Failed new)
-      ⊎ ((used ≡ 9 + (read_head input).length) × (used ≤ length input)
+      ⊎ ((used ≡ 9 + (read_head input).length)
         × Understands (read_frame (read_head input) (take (read_head input).length (drop 9 input))) event old new))

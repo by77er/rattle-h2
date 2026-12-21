@@ -102,3 +102,35 @@ pub stays_in_budget : StaysInBudget
 unfolding all_sizes Bounded
 stays_in_budget left table limit budget bytes fields its_table its_limit is =
     grind (in_budget left [] table limit budget bytes fields its_table its_limit is)
+
+-- ---- With more budget, a block that was read is read as the same
+
+unfoldable Grows : (left : ℕ) → Type 0
+Grows left = (so_far table : List Field) (limit budget more : ℕ) (bytes : List ℕ) (found : List Field × List Field × ℕ)
+    → budget ≤ more → block left so_far table limit budget bytes ≡ Ok found → block left so_far table limit more bytes ≡ Ok found
+
+grown_piece : (left : ℕ) → Grows left → (so_far table : List Field) (limit budget more : ℕ) (step : Option (Piece × List ℕ))
+    (found : List Field × List Field × ℕ) → budget ≤ more → go_on (block left) so_far table limit budget step ≡ Ok found
+    → go_on (block left) so_far table limit more step ≡ Ok found
+unfolding Grows
+grown_piece left before so_far table limit budget more None found less is = grind only is
+grown_piece left before so_far table limit budget more (Some (Line field is_kept, rest)) found less is =
+    grind (before (so_far ++ [ field ]) (cond is_kept (added limit field table) table) limit (budget - size_of field)
+      (more - size_of field) rest found)
+grown_piece left before so_far table limit budget more (Some (Resize size, rest)) found less is =
+    grind (before so_far (evicted size table) size budget more rest found)
+
+grows : (left : ℕ) → Grows left
+unfolding block Grows
+grows zero so_far table limit budget more bytes found less is = grind (is)
+grows (suc left) so_far table limit budget more bytes found less is =
+    grind only (grown_piece left (grows left) so_far table limit budget more (piece table bytes) found less, is)
+
+-- So the block of some fields is read as these fields or, if they are too large, as none.
+pub read_as_sent : (fields found table its_table : List Field) (limit budget its_limit : ℕ) → AreShort fields
+    → block (length (block_of fields)) [] table limit budget (block_of fields) ≡ Ok (found, its_table, its_limit) → found ≡ fields
+unfolding Grows
+read_as_sent fields found table its_table limit budget its_limit short is =
+    let more = budget + all_sizes fields in
+    let same = grows (length (block_of fields)) [] table limit budget more (block_of fields) (found, its_table, its_limit) (grind) is in
+    grind only (same, blocks_come_back fields table limit more short (grind))

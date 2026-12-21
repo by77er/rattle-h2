@@ -1,0 +1,64 @@
+-- What a connection sends, as the program sees it: fields and bodies, and other frames in between.
+from Rattle.h2_core.specs.Blocks use AreShort, block_of
+from Rattle.h2_core.specs.Connections use Split, ends_flag
+from Rattle.h2_core.specs.Frames use head_bytes, head_of
+from Rattle.h2_core.types use hpack-table-Field as Field
+from RattleGenerated.Prelude use ℕ, ◌<◌, ◌≡◌, ◌≤◌, ⊤
+from native.List use drop, length
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ---- What is sent
+
+pub data Item : Type 0 where
+  -- The fields of a request or a response, or trailers.
+  fields_item : (id : ℕ) → List Field → (ends : Bool) → Item
+  body_item : (id : ℕ) → List ℕ → (ends : Bool) → Item
+  -- Any frame but those for fields and bodies: settings, windows, resets, pings and so on.
+  other_item : (kind flags id : ℕ) → (payload : List ℕ) → Item
+
+abbrev pub IsStream : ℕ → Type 0
+IsStream id = (0 < id) × (id < 2147483648)
+
+abbrev pub framed : (kind flags id : ℕ) → List ℕ → List ℕ
+framed kind flags id payload = head_bytes (head_of kind flags id payload) ++ payload
+
+-- The bytes of an item. The highest bit of a stream's number is reserved, and isn't read (4.1).
+abbrev pub WrittenAs : Item → List ℕ → Type 0
+WrittenAs (fields_item id fields ends) bytes =
+    IsStream id × AreShort fields × Split id 1 (ends_flag ends) (block_of fields) bytes
+WrittenAs (body_item id part ends) bytes =
+    IsStream id × (length part ≤ 16384) × (bytes ≡ framed 0 (ends_flag ends) id part)
+WrittenAs (other_item kind flags id payload) bytes =
+    (kind ≡ 0 → ⊥) × (kind ≡ 1 → ⊥) × (kind ≡ 9 → ⊥) × (kind < 256) × (flags < 256) × (id < 4294967296)
+    × (length payload ≤ 16384)
+    × (bytes ≡ framed kind flags id payload)
+
+-- ---- Output
+
+abbrev pub IsOwn : Item → Type 0
+IsOwn (other_item _ _ _ _) = ⊥
+IsOwn _ = ⊤
+
+-- These bytes are whole items, one after the other, and those that aren't other frames are these.
+pub data Carries : List Item → List ℕ → Type 0 where
+  empty : Carries [] []
+  other_too : {items : List Item} {bytes more payload : List ℕ} {kind flags id : ℕ} → Carries items bytes
+      → WrittenAs (other_item kind flags id payload) more → Carries items (bytes ++ more)
+  own_too : {items : List Item} {bytes more : List ℕ} {one : Item} → Carries items bytes → IsOwn one → WrittenAs one more
+      → Carries (items ++ [ one ]) (bytes ++ more)
+
+-- The output has grown by other frames only. That holds for what is left of it if some was skipped at the start, such as a
+-- client's preface, and with what was given out before it.
+abbrev pub Works : (old new : List ℕ) → Type 0
+Works old new =
+    (length old ≤ length new)
+    × ((items : List Item) (before : List ℕ) (skip : ℕ) → skip ≤ length (before ++ old) → Carries items (drop skip (before ++ old))
+      → Carries items (drop skip (before ++ new)))
+
+-- or by this item.
+abbrev pub Adds : Item → (old new : List ℕ) → Type 0
+Adds one old new =
+    (length old ≤ length new)
+    × ((items : List Item) (before : List ℕ) (skip : ℕ) → skip ≤ length (before ++ old) → Carries items (drop skip (before ++ old))
+      → Carries (items ++ [ one ]) (drop skip (before ++ new)))

@@ -4,6 +4,15 @@ from Rattle.h2_core.crate.needs {𝓁} use
     connection-impl-Connection-with-invariant_of-result-goal,
     connection-impl-Connection-close-invariant_of-self-goal,
     connection-impl-Connection-over-invariant_of-self-goal,
+    connection-impl-Connection-client-returns-clause-whole-goal,
+    connection-impl-Connection-with-returns-clause-whole-goal,
+    connection-impl-Connection-send_fields-returns-clause-whole-goal,
+    connection-impl-Connection-send_data-returns-clause-whole-goal,
+    connection-put_window_update-returns-clause-whole-goal,
+    connection-put_reset-returns-clause-whole-goal,
+    connection-put_control-returns-clause-whole-goal,
+    connection-put_goaway-returns-clause-whole-goal,
+    connection-put_fields-returns-clause-whole-goal,
     connection-impl-Connection-step-returns-clause-input-goal, connection-impl-Connection-take_or_end-returns-goal, connection-impl-Connection-take_or_end-returns-clause-input-goal,
     connection-impl-Connection-take-returns-clause-input-goal,
     connection-impl-Connection-abort-returns-goal,
@@ -41,16 +50,20 @@ from Rattle.h2_core.crate.needs {𝓁} use
 from Rattle.h2_core.crate.proofs.ConnectionLaws use
     behind,
     after_error, gone_on, is_there, next_setting, no_more_settings, not_idle_received, not_idle_sent, one_more, opens_on, opens_sent, receives_on, sends_on
+from Rattle.h2_core.crate.proofs.ItemLaws use adds_body, adds_fields, after_preface, from_nothing, in_range, works
 from Rattle.h2_core.crate.proofs.Rules use lists
 from Rattle.h2_core.specs.Blocks use AreShort
 from Rattle.h2_core.specs.Connections use Split, whole
-from Rattle.h2_core.specs.Frames use head_bytes, read_head
+from Rattle.h2_core.specs.Frames use head_bytes, read_head, word_bytes
+from Rattle.h2_core.specs.Items use Works
 from Rattle.h2_core.specs.Streams use AllFit, AllLive, Between
-from native.List use drop, get_elem?-eq-get_or, take
+from native.Bool use eqb
+from native.List use drop, get_elem?-eq-get_or, length, take
+from std.Bool use ◌&&◌
 from std.List use take-append-drop, ◌++◌
-from std.Path use subst
+from std.Path use refl, subst
 from RattleGenerated.Prelude use None, inr, ◌≡◌
-from Rattle.h2_core.types use Fields
+from Rattle.h2_core.types use Fields, connection-PREFACE
 
 pub connection-impl-Connection-with-invariant_of-result : connection-impl-Connection-with-invariant_of-result-goal
 unfolding AllFit
@@ -81,9 +94,9 @@ connection-impl-Connection-step-returns-clause-input known some greeted =
         grind only (known.index.ensures.value, known.whole.is, head, known.if-len-whole.is, long,
           behind (read_head input).length input) in
     let (tells, stays) = known.take_or_end.ensures.input in
-    ( known.in-None.is, grind only (known.if-len-lt9.is, known.len.ensures.value), grind only (stays, greeted)
-    , inr ( grind only (known.whole.is, head), grind only (known.if-len-whole.is, long)
-          , grind only (tells, same, head) ) )
+    ( known.in-None.is, grind only (known.if-len-lt9.is, known.len.ensures.value), grind only (known.if-len-whole.is, long)
+    , grind only (stays, greeted)
+    , inr ( grind only (known.whole.is, head), grind only (tells, same, head) ) )
 
 pub connection-impl-Connection-abort-returns : connection-impl-Connection-abort-returns-goal
 connection-impl-Connection-abort-returns known =
@@ -187,6 +200,47 @@ connection-put_fields-loop-rest-preserved known =
 pub connection-put_fields-returns : connection-put_fields-returns-goal
 connection-put_fields-returns known =
     grind (lists, whole)
+
+pub connection-impl-Connection-client-returns-clause-whole : connection-impl-Connection-client-returns-clause-whole-goal
+connection-impl-Connection-client-returns-clause-whole known =
+    after_preface connection-PREFACE known.with-connection.result.out _ refl
+      (grind only (known.joined-out.ensures.value, known.deref.ensures.value)) known.with-connection.ensures.whole
+
+pub connection-impl-Connection-with-returns-clause-whole : connection-impl-Connection-with-returns-clause-whole-goal
+connection-impl-Connection-with-returns-clause-whole known =
+    from_nothing known.borrow-put_control.new known.borrow-put_window_update.new
+      (subst (λ first. Works first known.borrow-put_control.new) known.new-out.ensures.value known.put_control.ensures.whole)
+      known.put_window_update.ensures.whole
+
+pub connection-impl-Connection-send_fields-returns-clause-whole : connection-impl-Connection-send_fields-returns-clause-whole-goal
+connection-impl-Connection-send_fields-returns-clause-whole known _ =
+    grind (lists, known.put_fields.ensures.whole, in_range known.args.self.old.streams.list known.args.self.old.streams.last known.args.stream)
+
+pub connection-impl-Connection-send_data-returns-clause-whole : connection-impl-Connection-send_data-returns-clause-whole-goal
+connection-impl-Connection-send_data-returns-clause-whole known count is =
+    inr (adds_body known.args.stream (take count known.args.data.now) (known.args.ends && eqb count (length known.args.data.now)) _ _
+      (grind (in_range known.args.self.old.streams.list known.args.self.old.streams.last known.args.stream)) (grind (lists)) (grind (lists)))
+
+pub connection-put_window_update-returns-clause-whole : connection-put_window_update-returns-clause-whole-goal
+connection-put_window_update-returns-clause-whole known =
+    works 8 0 known.args.stream (word_bytes known.args.by) _ _ grind grind grind grind grind (grind (lists))
+
+pub connection-put_reset-returns-clause-whole : connection-put_reset-returns-clause-whole-goal
+connection-put_reset-returns-clause-whole known =
+    works 3 0 known.args.stream (word_bytes known.args.code) _ _ grind grind grind grind grind (grind (lists))
+
+pub connection-put_control-returns-clause-whole : connection-put_control-returns-clause-whole-goal
+connection-put_control-returns-clause-whole known =
+    works known.args.kind known.args.flags 0 known.args.payload.now _ _ grind grind grind grind grind (grind (lists))
+
+pub connection-put_goaway-returns-clause-whole : connection-put_goaway-returns-clause-whole-goal
+connection-put_goaway-returns-clause-whole known =
+    works 7 0 0 (word_bytes known.args.last ++ word_bytes known.args.code) _ _ grind grind grind grind grind (grind (lists))
+
+pub connection-put_fields-returns-clause-whole : connection-put_fields-returns-clause-whole-goal
+connection-put_fields-returns-clause-whole known real =
+    let (bytes, split, is) = connection-put_fields-returns known in
+    adds_fields known.args.stream known.args.fields.now known.args.ends _ _ bytes real known.requires split is
 
 pub streams-impl-Streams-clear-invariant_of-self : streams-impl-Streams-clear-invariant_of-self-goal
 unfolding Between AllLive

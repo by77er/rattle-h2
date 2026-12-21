@@ -1,21 +1,22 @@
 -- The claim about both ends.
 from Rattle.h2_core.crate.proofs.FrameLaws use frames_come_back, heads_come_back
-from Rattle.h2_core.crate.proofs.HpackLaws use blocks_come_back
+from Rattle.h2_core.crate.proofs.HpackLaws use read_as_sent
 from Rattle.h2_core.crate.proofs.Rules use lists
 from Rattle.h2_core.specs.Arrivals use
     Block, Failed, Follows, IsBlock, KeepsInput, Takes, Tells, Understands, begun, completed, decoded, is_news, is_over, unfinished
-from Rattle.h2_core.specs.Blocks use AreShort, block_of
+from Rattle.h2_core.specs.Blocks use AreShort, Outcome, block, block_of
 from Rattle.h2_core.specs.BothEnds use
-    GivesWhatWasSent, IsReady, IsStream, Item, Matches, Run, Within, Written, WrittenAs, body_item, fields_item, framed,
-    is_message, messages, other_item
+    ArrivesAsSent, Did, Does, GivesWhatWasSent, IsReady, Life, Matches, Run, Within, Written, gave, is_message, messages, sends,
+    sent, wire, worked
 from Rattle.h2_core.specs.Connections use Split, ends_flag, part, whole
 from Rattle.h2_core.specs.Frames use FitsHead, head_bytes, head_of, read_frame, read_head
-from Rattle.h2_core.specs.Tables use all_sizes
+from Rattle.h2_core.specs.Items use
+    Carries, IsOwn, IsStream, Item, WrittenAs, body_item, empty, fields_item, framed, other_item, other_too, own_too
 from Rattle.h2_core.types use
     Bytes, Continuation, Data, Gone, GoAway, Headers, Interim, Leaving, Nothing, Over, Request, Response, Room, Start, Trailers,
     Wait, connection-Connection as Connection, connection-Event as Event, fault-Fault as Fault, frame-Frame as Frame, frame-Head as Head,
     hpack-table-Field as Field
-from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, inl, inr, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, inl, inr, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
 from RattleOwnership.References use RefValue
 from native.List use drop, drop_left, length, lengths, take, take_left
 from std.Bool use Bool, cond, false, true
@@ -55,22 +56,22 @@ behind_all zero come rest fits = grind
 behind_all (suc some) [] rest fits = absurd (grind only fits)
 behind_all (suc some) (one ∷ come) rest fits = grind (behind_all some come rest (grind only fits))
 
-one_frame : (head : Head) (payload rest come later : List ℕ) (used : ℕ) (event : Event) (old next : Connection)
-    → FitsHead head → head.length ≡ length payload → length payload ≤ 16384
+one_frame : (head seen : Head) (payload rest come later : List ℕ) (used : ℕ) (event : Event) (old next : Connection)
+    → ((after : List ℕ) → read_head (head_bytes head ++ after) ≡ seen) → seen.length ≡ length payload → length payload ≤ 16384
     → head_bytes head ++ payload ++ rest ≡ come ++ later → Takes come used event old next
-    → Took head payload rest used event old next (come ++ later)
-one_frame head payload rest come later used event old next fits size few same (failed, long, greeted, how) =
-    let is : read_head come ≡ head =
-        grind only (start_of come later long, same, heads_come_back head (payload ++ rest) fits) in
+    → Took seen payload rest used event old next (come ++ later)
+one_frame head seen payload rest come later used event old next reads size few same (failed, long, fit, greeted, how) =
+    let is : read_head come ≡ seen =
+        grind only (start_of come later long, same, reads (payload ++ rest)) in
     by_how is how
   where
-    by_how : read_head come ≡ head
+    by_how : read_head come ≡ seen
         → ((16384 < (read_head come).length) × (is_over event ≡ true) × Failed next)
-          ⊎ ((used ≡ 9 + (read_head come).length) × (used ≤ length come)
+          ⊎ ((used ≡ 9 + (read_head come).length)
             × Understands (read_frame (read_head come) (take (read_head come).length (drop 9 come))) event old next)
-        → Took head payload rest used event old next (come ++ later)
+        → Took seen payload rest used event old next (come ++ later)
     by_how is (inl (much, _, _)) = absurd (grind only (much, is, size, few))
-    by_how is (inr (count, fit, tells)) =
+    by_how is (inr (count, tells)) =
         let total : used ≡ 9 + length payload = grind only (count, is, size) in
         let body : drop 9 come ++ later ≡ payload ++ rest =
             grind only (behind_all 9 come later long, same, drop_left (head_bytes head) (payload ++ rest), nine head) in
@@ -79,8 +80,8 @@ one_frame head payload rest come later used event old next fits size few same (f
         let left : drop used (come ++ later) ≡ rest =
             grind only (same, append_assoc, drop_left (head_bytes head ++ payload) rest, total, nine head, lengths) in
         ( left, greeted, failed
-        , subst (λ bytes. Understands (read_frame head bytes) event old next) all
-            (subst (λ count_. Understands (read_frame head (take count_ (drop 9 come))) event old next) size
+        , subst (λ bytes. Understands (read_frame seen bytes) event old next) all
+            (subst (λ count_. Understands (read_frame seen (take count_ (drop 9 come))) event old next) size
               (subst (λ it. Understands (read_frame it (take it.length (drop 9 come))) event old next) is tells)) )
 
 -- ---- Lists of items
@@ -143,22 +144,26 @@ told_nothing frame (Room s b) old none isnt tells = grind (none, tells)
 told_nothing frame (Start z l) old none isnt tells = grind (none, tells)
 told_nothing frame (Over c) old none isnt tells = grind (none, tells)
 
+-- A connection that finds fields in this block finds these.
+abbrev Finds : Connection → List ℕ → List Field → Type 0
+Finds it bytes fields = (found : List Field) → decoded it bytes ≡ Some found → found ≡ fields
+
 told_fields : (frame : Frame) (event : Event) (old : Connection) (id : ℕ) (ends : Bool) (block : List ℕ) (fields : List Field)
-    → completed (begun old.pending) frame ≡ Some (id, ends, block) → decoded old block ≡ Some fields
+    → completed (begun old.pending) frame ≡ Some (id, ends, block) → Finds old block fields
     → IsntData frame → Tells old frame event
     → is_message event ≡ true → Matches (fields_item id fields ends) event
-told_fields frame Wait old id ends block fields all are isnt tells is = grind (all, are, tells, is)
-told_fields frame Nothing old id ends block fields all are isnt tells is = grind (all, are, tells, is)
-told_fields frame (Request s fs e) old id ends block fields all are isnt tells is = grind (all, are, tells, is)
+told_fields frame Wait old id ends block fields all are isnt tells is = grind (tells, is)
+told_fields frame Nothing old id ends block fields all are isnt tells is = grind (tells, is)
+told_fields frame (Request s fs e) old id ends block fields all are isnt tells is = grind (all, are fs, tells, is)
 told_fields frame (Bytes s b e) old id ends block fields all are isnt tells is = absurd (isnt _ _ _ tells)
-told_fields frame (Response s fs e) old id ends block fields all are isnt tells is = grind (all, are, tells, is)
-told_fields frame (Interim s fs) old id ends block fields all are isnt tells is = grind (all, are, tells, is)
-told_fields frame (Trailers s fs) old id ends block fields all are isnt tells is = grind (all, are, tells, is)
-told_fields frame (Gone s c) old id ends block fields all are isnt tells is = grind (all, are, tells, is)
-told_fields frame (Leaving l c) old id ends block fields all are isnt tells is = grind (all, are, tells, is)
-told_fields frame (Room s b) old id ends block fields all are isnt tells is = grind (all, are, tells, is)
-told_fields frame (Start z l) old id ends block fields all are isnt tells is = grind (all, are, tells, is)
-told_fields frame (Over c) old id ends block fields all are isnt tells is = grind (all, are, tells, is)
+told_fields frame (Response s fs e) old id ends block fields all are isnt tells is = grind (all, are fs, tells, is)
+told_fields frame (Interim s fs) old id ends block fields all are isnt tells is = grind (all, are fs, tells, is)
+told_fields frame (Trailers s fs) old id ends block fields all are isnt tells is = grind (all, are fs, tells, is)
+told_fields frame (Gone s c) old id ends block fields all are isnt tells is = grind (tells, is)
+told_fields frame (Leaving l c) old id ends block fields all are isnt tells is = grind (tells, is)
+told_fields frame (Room s b) old id ends block fields all are isnt tells is = grind (tells, is)
+told_fields frame (Start z l) old id ends block fields all are isnt tells is = grind (tells, is)
+told_fields frame (Over c) old id ends block fields all are isnt tells is = grind (tells, is)
 
 -- ---- The state in between
 
@@ -206,9 +211,16 @@ last_frame id ends kind flags so_far payload it real (_, inr (nine_, is, pending
     let back = frames_come_back id ends payload (grind (real)) in
     (Continuation id true (record { now = payload }), grind (back.4, nine_, is), grind, grind (pending), grind (pending))
 
-decodes : (fields : List Field) (it : Connection) → AreShort fields → all_sizes fields ≤ 65536
-    → decoded it (block_of fields) ≡ Some fields
-decodes fields it short few = grind (blocks_come_back fields it.table.fields it.table.limit 65536 short few)
+decodes : (fields : List Field) (it : Connection) → AreShort fields → Finds it (block_of fields) fields
+decodes fields it short found is =
+    by_what (block (length (block_of fields)) [] it.table.fields it.table.limit 65536 (block_of fields)) refl
+  where
+    by_what : (what : Outcome) → block (length (block_of fields)) [] it.table.fields it.table.limit 65536 (block_of fields) ≡ what
+        → found ≡ fields
+    by_what (Err fault) reads = absurd (grind only (is, reads))
+    by_what (Ok (all, its_table, its_limit)) reads =
+        let same : found ≡ all = grind only (is, reads) in
+        grind only (same, read_as_sent fields all it.table.fields its_table it.table.limit 65536 its_limit short reads)
 
 understood : (head : Head) (payload : List ℕ) (frame : Frame) (event : Event) (old next : Connection)
     → read_frame head payload ≡ Ok frame → Understands (read_frame head payload) event old next → Follows frame event old next
@@ -258,32 +270,32 @@ other_read (Ok frame) event old next more other ready follows greeted keeps =
     (told_nothing frame event old (grind (other)) (grind (other)) follows.0, free_next frame event old next more follows greeted (grind (other)) keeps)
 
 over_fields : (id : ℕ) (fields : List Field) (ends : Bool) (items : List Item) (kind flags : ℕ) (so_far block bytes rest : List ℕ)
-    (events : List Event) (old new : Connection) → IsStream id → AreShort fields → all_sizes fields ≤ 65536
+    (events : List Event) (old new : Connection) → IsStream id → AreShort fields
     → Split id kind flags block bytes → (kind < 256) × (flags < 2) → so_far ++ block ≡ block_of fields → Goes id ends kind flags so_far old
     → Rest items rest → Run events (bytes ++ rest) old new → Within (fields_item id fields ends ∷ items) (messages events)
 unfolding Run
-over_fields id fields ends items kind flags so_far block bytes rest [] old new real short few split small are goes again run =
+over_fields id fields ends items kind flags so_far block bytes rest [] old new real short split small are goes again run =
     nothing_told (fields_item id fields ends ∷ items)
-over_fields id fields ends items kind flags so_far block _ rest (event ∷ later) old new real short few (whole fits) small are goes again
+over_fields id fields ends items kind flags so_far block _ rest (event ∷ later) old new real short (whole fits) small are goes again
   (come, after, used, next, more, is, some, takes, keeps, run) =
-    let (left, greeted, _, tells) = one_frame (head_of kind (flags + 4) id block) block rest come after used event old next
-          (grind (real, small, fits)) refl fits (grind only (is, append_assoc)) takes in
+    let (left, greeted, _, tells) = one_frame (head_of kind (flags + 4) id block) (head_of kind (flags + 4) id block) block rest come after used event old next
+          (λ behind. heads_come_back _ behind (grind (real, small, fits))) refl fits (grind only (is, append_assoc)) takes in
     let (frame, reads, isnt, done, all) = last_frame id ends kind flags so_far block old real goes in
     let follows = understood (head_of kind (flags + 4) id block) block frame event old next reads tells in
     one_more (fields_item id fields ends) items event later
-      (told_fields frame event old id ends (so_far ++ block) fields all (grind only (decodes fields old short few, are)) isnt follows.0)
+      (told_fields frame event old id ends (so_far ++ block) fields all (grind only (decodes fields old short, are)) isnt follows.0)
       (again later more new (free_next frame event old next more follows greeted done keeps)
         (subst (λ it. Run later it more new) (grind only (left, is)) run))
-over_fields id fields ends items kind flags so_far _ _ rest (event ∷ later) old new real short few
+over_fields id fields ends items kind flags so_far _ _ rest (event ∷ later) old new real short
   (part {first = first} {rest = others} {bytes = bytes} size split) small are goes again (come, after, used, next, more, is, some, takes, keeps, run) =
-    let (left, greeted, _, tells) = one_frame (head_of kind flags id first) first (bytes ++ rest) come after used event old next
-          (grind (real, small, size)) refl (grind (size)) (grind only (is, append_assoc, size)) takes in
+    let (left, greeted, _, tells) = one_frame (head_of kind flags id first) (head_of kind flags id first) first (bytes ++ rest) come after used event old next
+          (λ behind. heads_come_back _ behind (grind (real, small, size))) refl (grind (size)) (grind only (is, append_assoc, size)) takes in
     let (frame, reads, isnt, none, so) = part_frame id ends kind flags so_far first old real goes in
     let follows = understood (head_of kind flags id first) first frame event old next reads tells in
     let goes_on : Run later (bytes ++ rest) more new = subst (λ it. Run later it more new) (grind only (left, is)) run in
     resume (fields_item id fields ends ∷ items) event later {frame = frame} {old = old} {next = next} {more = more} {id = id} {ends = ends}
       {come = so_far ++ first} follows (told_nothing frame event old none isnt follows.0) greeted keeps so
-      (λ next_goes. over_fields id fields ends items 9 0 (so_far ++ first) others bytes rest later more new real short few split
+      (λ next_goes. over_fields id fields ends items 9 0 (so_far ++ first) others bytes rest later more new real short split
         (grind, grind) (grind only (are, append_assoc)) next_goes again goes_on)
       (λ failed. stopped later (bytes ++ rest) more new failed goes_on)
 
@@ -301,16 +313,21 @@ over_body id part_ ends items rest bytes [] old new real small are ready again r
 over_body id part_ ends items rest bytes (event ∷ later) old new real small are ready again
   (come, after, used, next, more, is, some, takes, keeps, run) =
     let head = head_of 0 (ends_flag ends) id part_ in
-    let (left, greeted, _, tells) = one_frame head part_ rest come after used event old next
-          (grind (real, small, small_flag ends)) refl small (grind only (is, are, append_assoc)) takes in
+    let (left, greeted, _, tells) = one_frame head head part_ rest come after used event old next
+          (λ behind. heads_come_back head behind (grind (real, small, small_flag ends))) refl small (grind only (is, are, append_assoc)) takes in
     let frame = Data id ends (record { now = part_ }) in
     let follows = understood head part_ frame event old next (frames_come_back id ends part_ (grind (real))).0 tells in
     one_more (body_item id part_ ends) items event later (told_body id ends part_ event old follows.0)
       (again later more new (free_next frame event old next more follows greeted grind keeps)
         (subst (λ it. Run later it more new) (grind only (left, is)) run))
 
+-- The reserved bit of a stream's number isn't read.
+reserved : (kind flags id : ℕ) (payload : List ℕ) → kind < 256 → flags < 256 → id < 4294967296 → length payload ≤ 16384
+    → (after : List ℕ) → read_head (head_bytes (head_of kind flags id payload) ++ after) ≡ head_of kind flags (id % 2147483648) payload
+reserved kind flags id payload one two three small after = grind (one, two, three, small)
+
 over_other : (kind flags id : ℕ) (payload : List ℕ) (items : List Item) (rest bytes : List ℕ) (events : List Event)
-    (old new : Connection) → (kind ≡ 0 → ⊥) → (kind ≡ 1 → ⊥) → (kind ≡ 9 → ⊥) → FitsHead (head_of kind flags id payload)
+    (old new : Connection) → (kind ≡ 0 → ⊥) → (kind ≡ 1 → ⊥) → (kind ≡ 9 → ⊥) → (kind < 256) × (flags < 256) × (id < 4294967296)
     → length payload ≤ 16384 → bytes ≡ framed kind flags id payload ++ rest → IsReady old → Rest items rest
     → Run events bytes old new → Within (other_item kind flags id payload ∷ items) (messages events)
 unfolding Run
@@ -318,9 +335,9 @@ over_other kind flags id payload items rest bytes [] old new a b c fits small ar
     nothing_told (other_item kind flags id payload ∷ items)
 over_other kind flags id payload items rest bytes (event ∷ later) old new not_data not_fields not_more fits small are ready again
   (come, after, used, next, more, is, some, takes, keeps, run) =
-    let head = head_of kind flags id payload in
-    let (left, greeted, _, tells) = one_frame head payload rest come after used event old next
-          fits refl small (grind only (is, are, append_assoc)) takes in
+    let head = head_of kind flags (id % 2147483648) payload in
+    let (left, greeted, _, tells) = one_frame (head_of kind flags id payload) head payload rest come after used event old next
+          (reserved kind flags id payload fits.0 fits.1 fits.2 small) refl small (grind only (is, are, append_assoc)) takes in
     let (quiet, free) = other_read (read_frame head payload) event old next more (others_read head payload not_data not_fields not_more)
           ready tells greeted keeps in
     one_more (other_item kind flags id payload) items event later (λ yes. absurd (grind (yes, quiet)))
@@ -336,18 +353,112 @@ no_items bytes (event ∷ later) old new none (come, after, used, next, more, is
 go : (items : List Item) (bytes : List ℕ) → Written items bytes → Rest items bytes
 unfolding Written
 go [] bytes none events old new free run = no_items bytes events old new none run
-go (fields_item id fields ends ∷ items) bytes (first, rest, all, (real, short, few, split), written) events old new free run =
+go (fields_item id fields ends ∷ items) bytes (first, rest, all, (real, short, split), written) events old new free run =
     if_ready (fields_item id fields ends ∷ items) events bytes old new free run λ ready.
-      over_fields id fields ends items 1 (ends_flag ends) [] (block_of fields) first rest events old new real short few split
+      over_fields id fields ends items 1 (ends_flag ends) [] (block_of fields) first rest events old new real short split
         (grind, small_flag ends) grind (ready.0, inl (refl, refl, refl, ready.1)) (go items rest written)
         (subst (λ it. Run events it old new) all run)
 go (body_item id part_ ends ∷ items) bytes (first, rest, all, (real, small, are), written) events old new free run =
     if_ready (body_item id part_ ends ∷ items) events bytes old new free run λ ready.
       over_body id part_ ends items rest bytes events old new real small (grind only (all, are)) ready (go items rest written) run
-go (other_item kind flags id payload ∷ items) bytes (first, rest, all, (a, b, c, fits, small, are), written) events old new free run =
+go (other_item kind flags id payload ∷ items) bytes (first, rest, all, (a, b, c, k, f, i, small, are), written) events old new free run =
     if_ready (other_item kind flags id payload ∷ items) events bytes old new free run λ ready.
-      over_other kind flags id payload items rest bytes events old new a b c fits small (grind only (all, are)) ready
+      over_other kind flags id payload items rest bytes events old new a b c (k, f, i) small (grind only (all, are)) ready
         (go items rest written) run
 
 pub gives_what_was_sent : GivesWhatWasSent
 gives_what_was_sent items bytes events old new written ready run = go items bytes written events old new (inr ready) run
+
+-- ---- Whole lives
+
+unfoldable own : List Item → List Item
+own [] = []
+own (other_item _ _ _ _ ∷ later) = own later
+own (one ∷ later) = one ∷ own later
+
+own_both : (front back : List Item) → own (front ++ back) ≡ own front ++ own back
+unfolding own
+own_both [] back = grind
+own_both (fields_item _ _ _ ∷ front) back = grind (own_both front back)
+own_both (body_item _ _ _ ∷ front) back = grind (own_both front back)
+own_both (other_item _ _ _ _ ∷ front) back = grind (own_both front back)
+
+written_both : (front : List Item) (one : Item) (bytes more : List ℕ) → Written front bytes → WrittenAs one more
+    → Written (front ++ [ one ]) (bytes ++ more)
+unfolding Written
+written_both [] one bytes more written is = (more, [], grind (written, append-nil), is, refl)
+written_both (first ∷ front) one bytes more (mine, rest, all, as_, written) is =
+    (mine, rest ++ more, grind (all, append_assoc), as_, written_both front one rest more written is)
+
+abbrev Laid : List Item → List ℕ → Type 0
+Laid items bytes = (all : List Item) × Written all bytes × (own all ≡ items)
+
+own_one : (one : Item) → IsOwn one → own [ one ] ≡ [ one ]
+unfolding own
+own_one (fields_item _ _ _) is = refl
+own_one (body_item _ _ _) is = refl
+own_one (other_item _ _ _ _) is = absurd is
+
+laid : {items : List Item} {bytes : List ℕ} → Carries items bytes → Laid items bytes
+unfolding Written own
+laid empty = ([], refl, refl)
+laid (other_too {bytes = bytes} {more = more} {payload = payload} {kind = kind} {flags = flags} {id = id} before is) =
+    let (all, written, mine) = laid before in
+    let one = other_item kind flags id payload in
+    (all ++ [ one ], written_both all one bytes more written is, grind (own_both all [ one ], mine, append-nil))
+laid (own_too {bytes = bytes} {more = more} {one = one} before real is) =
+    let (all, written, mine) = laid before in
+    (all ++ [ one ], written_both all one bytes more written is, grind only (own_both all [ one ], mine, own_one one real))
+
+within_own : (all : List Item) (events : List Event) → Within all events → Within (own all) events
+unfolding Within own
+within_own [] [] is = grind
+within_own [] (event ∷ events) is = is
+within_own (fields_item _ _ _ ∷ all) [] is = grind
+within_own (body_item _ _ _ ∷ all) [] is = grind
+within_own (other_item _ _ _ _ ∷ all) [] is = within_own all [] grind
+within_own (fields_item _ _ _ ∷ all) (event ∷ events) (inl (same, later)) = inl (same, within_own all events later)
+within_own (fields_item _ _ _ ∷ all) (event ∷ events) (inr later) = inr (within_own all (event ∷ events) later)
+within_own (body_item _ _ _ ∷ all) (event ∷ events) (inl (same, later)) = inl (same, within_own all events later)
+within_own (body_item _ _ _ ∷ all) (event ∷ events) (inr later) = inr (within_own all (event ∷ events) later)
+within_own (other_item _ _ _ _ ∷ all) (event ∷ events) (inl (same, later)) = absurd same
+within_own (other_item _ _ _ _ ∷ all) (event ∷ events) (inr later) = within_own all (event ∷ events) later
+
+-- What has been given so far, with what is still in the output, but for what is skipped.
+lived : (life : List Did) (from_ to : Connection) (items : List Item) (before : List ℕ) (skip : ℕ) → Life life from_ to
+    → skip ≤ length (before ++ from_.out) → Carries items (drop skip (before ++ from_.out))
+    → Carries (items ++ sends life) (drop skip (before ++ wire life ++ to.out))
+unfolding Life sends wire
+lived [] from_ to items before skip life few is = grind (is, life, append-nil)
+lived (sent one ∷ later) from_ to items before skip (next, does, life) few is =
+    subst (λ all. Carries all (drop skip (before ++ wire later ++ to.out))) (grind (append_assoc))
+      (lived later next to (items ++ [ one ]) before skip life (grind only (few, does.0, lengths)) (does.1 items before skip few is))
+lived (worked ∷ later) from_ to items before skip (next, does, life) few is =
+    lived later next to items before skip life (grind only (few, does.0, lengths)) (does.1 items before skip few is)
+lived (gave bytes ∷ later) from_ to items before skip (next, does, life) few is =
+    let same : before ++ from_.out ≡ (before ++ bytes) ++ next.out = grind (does, append-nil) in
+    subst (λ all. Carries (items ++ sends later) (drop skip all)) (grind only (append_assoc))
+      (lived later next to items (before ++ bytes) skip life (grind only (few, same))
+        (subst (λ all. Carries items (drop skip all)) same is))
+
+-- More may come behind.
+run_longer : (events : List Event) (bytes more : List ℕ) (old new : Connection) → Run events bytes old new
+    → Run events (bytes ++ more) old new
+unfolding Run
+run_longer [] bytes more old new run = run
+run_longer (event ∷ later) bytes more old new (come, rest, used, next, again, is, some, takes, keeps, run) =
+    ( come, rest ++ more, used, next, again, grind (is, append_assoc), some, takes, keeps
+    , subst (λ all. Run later all again new) (grind only (behind_all used bytes more (grind only (is, takes.2, lengths))))
+        (run_longer later (drop used bytes) more again new run) )
+
+pub arrives_as_sent : ArrivesAsSent
+arrives_as_sent life events front first bytes from_ to old new starts carries lives all ready run =
+    let skipped : drop (length front) ([] ++ from_.out) ≡ first = grind only (starts, drop_left front first) in
+    let whole_ : Carries (sends life) (drop (length front) ([] ++ wire life ++ to.out)) =
+        lived life from_ to [] [] (length front) lives (grind only (starts, lengths)) (subst (Carries []) (sym skipped) carries) in
+    let rest : drop (length front) ([] ++ wire life ++ to.out) ≡ bytes ++ to.out =
+        grind only (all, append_assoc, drop_left front (bytes ++ to.out)) in
+    let (items, written, mine) = laid (subst (Carries (sends life)) rest whole_) in
+    subst (λ told. Within told (messages events)) mine
+      (within_own items (messages events)
+        (gives_what_was_sent items (bytes ++ to.out) events old new written ready (run_longer events bytes to.out old new run)))

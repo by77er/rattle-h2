@@ -1,42 +1,15 @@
 -- What one end sends is what the other gets: fields and bodies come out as they went in, in the same order, and nothing
 -- else does. Both ends are ours, and the bytes between them come in pieces of any size, and may stop at any place.
 from Rattle.h2_core.specs.Arrivals use KeepsInput, Takes, begun
-from Rattle.h2_core.specs.Blocks use AreShort, block_of
-from Rattle.h2_core.specs.Connections use Split, ends_flag
-from Rattle.h2_core.specs.Frames use FitsHead, head_bytes, head_of
-from Rattle.h2_core.specs.Tables use all_sizes
+from Rattle.h2_core.specs.Items use Adds, Carries, Item, Works, WrittenAs, body_item, fields_item
 from Rattle.h2_core.types use
-    Bytes, Interim, Request, Response, Trailers, connection-Connection as Connection, connection-Event as Event,
-    hpack-table-Field as Field
-from RattleGenerated.Prelude use None, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ⊤
-from native.List use drop, length
+    Bytes, Interim, Request, Response, Trailers, connection-Connection as Connection, connection-Event as Event
+from RattleGenerated.Prelude use None, ℕ, ◌<◌, ◌≡◌, ◌⊎◌, ⊤
+from native.List use drop
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 
--- ---- What is sent
-
-pub data Item : Type 0 where
-  -- The fields of a request or a response, or trailers.
-  fields_item : (id : ℕ) → List Field → (ends : Bool) → Item
-  body_item : (id : ℕ) → List ℕ → (ends : Bool) → Item
-  -- Any frame but those for fields and bodies: settings, windows, resets, pings and so on.
-  other_item : (kind flags id : ℕ) → (payload : List ℕ) → Item
-
-abbrev pub IsStream : ℕ → Type 0
-IsStream id = (0 < id) × (id < 2147483648)
-
-abbrev pub framed : (kind flags id : ℕ) → List ℕ → List ℕ
-framed kind flags id payload = head_bytes (head_of kind flags id payload) ++ payload
-
--- The bytes of an item. The names and values of all fields may have 65,536 bytes, which is what the other end allows.
-abbrev pub WrittenAs : Item → List ℕ → Type 0
-WrittenAs (fields_item id fields ends) bytes =
-    IsStream id × AreShort fields × (all_sizes fields ≤ 65536) × Split id 1 (ends_flag ends) (block_of fields) bytes
-WrittenAs (body_item id part ends) bytes =
-    IsStream id × (length part ≤ 16384) × (bytes ≡ framed 0 (ends_flag ends) id part)
-WrittenAs (other_item kind flags id payload) bytes =
-    (kind ≡ 0 → ⊥) × (kind ≡ 1 → ⊥) × (kind ≡ 9 → ⊥) × FitsHead (head_of kind flags id payload) × (length payload ≤ 16384)
-    × (bytes ≡ framed kind flags id payload)
+-- ---- Items, one after the other
 
 unfoldable pub Written : List Item → List ℕ → Type 0
 Written [] bytes = bytes ≡ []
@@ -87,3 +60,41 @@ IsReady it = (it.greeted ≡ true) × (begun it.pending ≡ None)
 abbrev pub GivesWhatWasSent : Type 0
 GivesWhatWasSent = (items : List Item) (bytes : List ℕ) (events : List Event) (old new : Connection)
     → Written items bytes → IsReady old → Run events bytes old new → Within items (messages events)
+
+-- ---- The same for the whole life of the end that sends
+
+pub data Did : Type 0 where
+  -- `open`, `send_fields` or `send_data` has sent this,
+  sent : Item → Did
+  -- any other method has done its work,
+  worked : Did
+  -- and `take_output` has given these bytes, which go to the other end.
+  gave : List ℕ → Did
+
+-- What the contracts say of the output.
+abbrev pub Does : Did → (old new : Connection) → Type 0
+Does (sent item) old new = Adds item old.out new.out
+Does worked old new = Works old.out new.out
+Does (gave bytes) old new = (bytes ≡ old.out) × (new.out ≡ [])
+
+unfoldable pub Life : List Did → (old new : Connection) → Type 0
+Life [] old new = new ≡ old
+Life (did ∷ later) old new = (next : Connection) × Does did old next × Life later next new
+
+unfoldable pub sends : List Did → List Item
+sends [] = []
+sends (sent item ∷ later) = item ∷ sends later
+sends (_ ∷ later) = sends later
+
+unfoldable pub wire : List Did → List ℕ
+wire [] = []
+wire (gave bytes ∷ later) = bytes ++ wire later
+wire (_ ∷ later) = wire later
+
+-- Whatever two ends of a connection do, and however the bytes between them are split: the messages that one end gives to
+-- its program are those that the other end's program has sent, in the same order. A client sends its preface in front,
+-- and a server is ready once it has read that.
+abbrev pub ArrivesAsSent : Type 0
+ArrivesAsSent = (life : List Did) (events : List Event) (front first bytes : List ℕ) (from_ to old new : Connection)
+    → from_.out ≡ front ++ first → Carries [] first → Life life from_ to → wire life ≡ front ++ bytes
+    → IsReady old → Run events bytes old new → Within (sends life) (messages events)

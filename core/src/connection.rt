@@ -9,9 +9,11 @@ ghost { from Rattle.h2_core.specs.Blocks use AreShort, block_of };
 ghost { from Rattle.h2_core.specs.Connections use Ending, Opened, Quiet, SameWindow, Says, SentData, Sent, Split, Took, TookOr, energy, ends_flag, held, setting };
 ghost { from Rattle.h2_core.specs.Flow use room };
 ghost { from Rattle.h2_core.specs.Frames use head_bytes, read_frame, word_bytes };
+ghost { from Rattle.h2_core.specs.Items use Carries, Works, body_item, fields_item, Adds };
 ghost { from Rattle.h2_core.specs.Streams use AllFit, OnlyAt, at, kept, missing_in, phase_in, waits_in };
 ghost { from Rattle.h2_core.types use Abort, Bytes, Fields, Leaving, Room, Start, Wait, Idle, Over, connection-Event as Event, stream-Stream as Stream, Nothing };
 ghost { from native.Bool use eqb };
+ghost { from native.List use drop, length, take };
 ghost { from std.Bool use cond };
 
 use crate::fault::{
@@ -91,7 +93,7 @@ struct Pending {
     ends: bool,
     block: Vec<u8>,
     parts: u32,
-    ghost small: { (length block ≤ 65536) × (parts ≤ 64) },
+    ghost small: { (length block ≤ 65536) × (parts ≤ 64) × (stream < 2147483648) },
 }
 
 #[derive(Drop)]
@@ -115,6 +117,7 @@ pub struct Connection {
     /// The highest stream that there was no more room for in `forgotten`.
     horizon: u32,
     out: Vec<u8>,
+    ghost low: { streams.last < 2147483648 },
     ghost few: { (length streams.list ≤ 100) × (patience ≤ 200) × (length forgotten ≤ 64) },
     ghost fit: { (start ≤ 2147483647) × AllFit start streams.list × (room 65535 window ≤ 2147483647) },
 }
@@ -126,12 +129,9 @@ impl Connection {
         ensures role { result.is_client ≡ false }
         ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
         ensures input { (result.pending ≡ None) × (result.greeted ≡ false) }
+        ensures whole { Carries [] result.out }
     {
-        let mut out = Vec::new();
-        Head { length: 12, kind: 4, flags: 0, stream: 0 }.put(&mut out);
-        put_setting(&mut out, 3, MOST_STREAMS as u32);
-        put_setting(&mut out, 6, MOST_FIELDS);
-        Connection::with(false, out)
+        Connection::with(false, 3, MOST_STREAMS as u32)
     }
 
     /// A client's side of a new connection, with the preface and its settings already in its output.
@@ -140,21 +140,27 @@ impl Connection {
         ensures role { result.is_client ≡ true }
         ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
         ensures input { (result.pending ≡ None) × (result.greeted ≡ true) }
+        ensures whole { (take 24 result.out ≡ types.connection-PREFACE) × Carries [] (drop 24 result.out) }
     {
-        let mut out = PREFACE.to_vec();
-        Head { length: 12, kind: 4, flags: 0, stream: 0 }.put(&mut out);
         // The server may not push (8.4).
-        put_setting(&mut out, 2, 0);
-        put_setting(&mut out, 6, MOST_FIELDS);
-        Connection::with(true, out)
+        let mut connection = Connection::with(true, 2, 0);
+        connection.out = joined(&PREFACE, &connection.out);
+        connection
     }
 
-    fn with(is_client: bool, mut out: Vec<u8>) -> Connection
+    /// Its settings are this one, and how large all fields of a message may be.
+    fn with(is_client: bool, name: u8, value: u32) -> Connection
         ensures { (result.streams.list ≡ []) × (held result.credit ≡ 0) × (result.patience ≡ 200) }
         ensures role { result.is_client ≡ is_client }
         ensures window { (result.window.above ≡ 0) × (result.window.below ≡ 0) × (result.start ≡ 65535) }
         ensures input { (result.pending ≡ None) × (result.greeted ≡ is_client) }
+        ensures whole { Carries [] result.out }
     {
+        let mut settings = Vec::new();
+        put_setting(&mut settings, name, value);
+        put_setting(&mut settings, 6, MOST_FIELDS);
+        let mut out = Vec::new();
+        put_control(&mut out, 4, 0, &settings);
         put_window_update(&mut out, 0, MOST_BODIES - START);
         Connection {
             is_client,
@@ -185,6 +191,7 @@ impl Connection {
         ensures used { result.0 ≤ length input.now }
         ensures input { 0 < result.0 → self.old.greeted ≡ true → Takes input.now result.0 result.1 self.old self.new }
         ensures waits { (result.0 ≡ 0 → KeepsInput self.old self.new ⊎ Failed self.new) × (0 < result.0 → self.old.greeted ≡ false → Failed self.new ⊎ (self.new.greeted ≡ true) × (self.new.pending ≡ self.old.pending)) }
+        ensures whole { Works self.old.out self.new.out }
     {
         if let Some(code) = self.failed {
             return (0, self.over(code));
@@ -208,11 +215,12 @@ impl Connection {
 
     /// Takes a frame. If it is wrong, that ends the stream or the connection.
     fn take_or_end(&mut self, head: Head, payload: &[u8]) -> Event
-        requires { head.length ≡ length payload.now }
+        requires { (head.length ≡ length payload.now) × (head.stream < 2147483648) }
         ensures { Took 64 result self.old self.new }
         ensures input {
             Understands (read_frame head payload.now) result self.old self.new × (self.new.greeted ≡ self.old.greeted)
         }
+        ensures whole { Works self.old.out self.new.out }
     {
         match self.take(head, payload) {
             Ok(event) => event,
@@ -228,6 +236,7 @@ impl Connection {
             KeepsInput self.old self.new × (result.0 ≡ 0)
             ⊎ Failed self.new ⊎ (0 < result.0) × (self.new.greeted ≡ true) × (self.new.pending ≡ self.old.pending)
         }
+        ensures whole { Works self.old.out self.new.out }
     {
         let count = if input.len() < 24 { input.len() } else { 24 };
         if input[..count] != PREFACE[..count] {
@@ -244,6 +253,7 @@ impl Connection {
         ensures { Took 0 result self.old self.new }
         ensures ending { Ending result }
         ensures input { (is_over result ≡ true) × SameInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         self.streams.clear();
         Event::Over { code }
@@ -253,6 +263,7 @@ impl Connection {
     pub fn close(&mut self, code: u32)
         ensures { Took 0 (Over code) self.old self.new }
         ensures input { KeepsInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         if self.failed.is_none() {
             self.failed = Some(code);
@@ -265,6 +276,7 @@ impl Connection {
         ensures { Took 17 result self.old self.new }
         ensures ending { Ending result }
         ensures input { (is_over result ≡ true) × Failed self.new × (self.new.greeted ≡ self.old.greeted) }
+        ensures whole { Works self.old.out self.new.out }
     {
         self.failed = Some(code);
         let last = self.last_of_peer();
@@ -282,6 +294,7 @@ impl Connection {
         ensures { Took 30 result self.old self.new }
         ensures ending { Ending result }
         ensures input { SameInputOr result self.old self.new × (self.new.greeted ≡ self.old.greeted) }
+        ensures whole { Works self.old.out self.new.out }
     {
         put_reset(&mut self.out, stream, code);
         self.forget(stream);
@@ -293,6 +306,7 @@ impl Connection {
         ensures { Took 17 result self.old self.new }
         ensures ending { Ending result }
         ensures input { SameInputOr result self.old self.new × (self.new.greeted ≡ self.old.greeted) }
+        ensures whole { Works self.old.out self.new.out }
     {
         if self.patience == 0 {
             return self.fail(ENHANCE_YOUR_CALM);
@@ -322,9 +336,10 @@ impl Connection {
     }
 
     fn take(&mut self, head: Head, payload: &[u8]) -> Result<Event, Fault>
-        requires { head.length ≡ length payload.now }
+        requires { (head.length ≡ length payload.now) × (head.stream < 2147483648) }
         ensures { TookOr 34 result self.old self.new }
         ensures input { FromFrame (read_frame head payload.now) result self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         // Nothing can come between the frames of a header block (4.3).
         if let Some(pending) = &self.pending && (head.kind != 9 || head.stream != pending.stream) {
@@ -355,8 +370,7 @@ impl Connection {
             Frame::SettingsAck | Frame::PingAck | Frame::Unknown => Ok(Event::Nothing),
             Frame::GoAway { last, code } => Ok(self.take_goaway(last, code)),
             Frame::Ping { data } => {
-                Head { length: 8, kind: 6, flags: 1, stream: 0 }.put(&mut self.out);
-                self.out.extend_from_slice(data);
+                put_control(&mut self.out, 6, 1, data);
                 Ok(Event::Nothing)
             }
             Frame::WindowUpdate { stream, by } => self.take_window_update(stream, by),
@@ -369,6 +383,7 @@ impl Connection {
         ensures input {
             Joins pending.stream pending.ends (pending.block ++ part.now) is_whole result self.old self.new × (self.new.greeted ≡ self.old.greeted)
         }
+        ensures whole { Works self.old.out self.new.out }
     {
         if pending.parts >= MOST_PARTS || part.len() > MOST_BLOCK - pending.block.len() {
             return Err(Fault::OfConnection(ENHANCE_YOUR_CALM));
@@ -399,6 +414,7 @@ impl Connection {
         requires { stream ≤ self.old.streams.last }
         ensures { TookOr 0 result self.old self.new }
         ensures input { HasOr stream fields ends result × SameInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         let Some(mut one) = self.streams.get(stream) else {
             if self.has_forgotten(stream) {
@@ -419,6 +435,7 @@ impl Connection {
         requires { (stream ≤ self.old.streams.last) × (self.old.is_client ≡ true) }
         ensures { TookOr 0 result self.old self.new }
         ensures input { HasOr stream fields ends result × SameInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         let Some(mut one) = self.streams.get(stream) else {
             if self.has_forgotten(stream) {
@@ -445,6 +462,7 @@ impl Connection {
     fn take_goaway(&mut self, last: u32, code: u32) -> Event
         ensures { Took 0 result self.old self.new }
         ensures input { ((result ≡ Nothing) ⊎ (result ≡ Leaving last code)) × SameInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         // A client only refuses streams that a server would begin, which it never does (6.8).
         if !self.is_client {
@@ -456,9 +474,10 @@ impl Connection {
     }
 
     fn take_request(&mut self, stream: u32, fields: Vec<Field>, ends: bool) -> Result<Event, Fault>
-        requires { (self.old.streams.last < stream) × (self.old.is_client ≡ false) }
+        requires { (self.old.streams.last < stream) × (self.old.is_client ≡ false) × (stream < 2147483648) }
         ensures { TookOr 0 result self.old self.new }
         ensures input { HasOr stream fields ends result × SameInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         if self.leaving || self.streams.len() >= MOST_STREAMS {
             self.streams.pass(stream);
@@ -484,6 +503,7 @@ impl Connection {
         requires { length data.now ≤ whole }
         ensures { TookOr 26 result self.old self.new }
         ensures input { let bytes = data.now in May (Bytes stream bytes ends) result × SameInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         if stream > self.streams.last() {
             return Err(Fault::OfConnection(PROTOCOL_ERROR));
@@ -512,6 +532,7 @@ impl Connection {
     fn take_reset(&mut self, stream: u32, code: u32) -> Result<Event, Fault>
         ensures { TookOr 17 result self.old self.new }
         ensures input { Cuts result self.old self.new × (self.new.greeted ≡ self.old.greeted) }
+        ensures whole { Works self.old.out self.new.out }
     {
         if stream > self.streams.last() {
             return Err(Fault::OfConnection(PROTOCOL_ERROR));
@@ -526,6 +547,7 @@ impl Connection {
         requires { by ≤ 2147483647 }
         ensures { TookOr 0 result self.old self.new }
         ensures input { May (Room stream by) result × SameInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         if stream == 0 {
             // SETTINGS_INITIAL_WINDOW_SIZE doesn't change this one (6.9.2).
@@ -552,6 +574,7 @@ impl Connection {
         ensures input {
             SameInput self.old self.new × ((event : Event) → result ≡ Ok event → let size = self.new.start in let limit = self.new.limit in event ≡ Start size limit)
         }
+        ensures whole { Works self.old.out self.new.out }
     {
         let mut size = self.start;
         let mut limit = self.limit;
@@ -580,7 +603,7 @@ impl Connection {
         }
         self.start = size;
         self.limit = limit;
-        Head { length: 0, kind: 4, flags: 1, stream: 0 }.put(&mut self.out);
+        put_control(&mut self.out, 4, 1, &[]);
         Ok(Event::Start { size, limit })
     }
 
@@ -675,6 +698,7 @@ impl Connection {
             ]
         }
         ensures input { KeepsInput self.old self.new }
+        ensures whole { elim result [ Some stream ↦ Adds (fields_item stream fields.now ends) self.old.out self.new.out | None ↦ ⊤ ] }
     {
         if !self.can_open() || !block::are_short(fields) {
             return None;
@@ -712,6 +736,7 @@ impl Connection {
             ]
         }
         ensures input { KeepsInput self.old self.new }
+        ensures whole { result ≡ true → Adds (fields_item stream fields.now ends) self.old.out self.new.out }
     {
         let Some(mut one) = self.streams.get(stream) else {
             return false;
@@ -742,6 +767,10 @@ impl Connection {
             ]
         }
         ensures input { KeepsInput self.old self.new }
+        ensures whole {
+            (count : ℕ) → result ≡ Some count
+            → (self.new ≡ self.old) ⊎ Adds (body_item stream (take count data.now) (ends && eqb count (length data.now))) self.old.out self.new.out
+        }
     {
         let mut one = self.streams.get(stream)?;
         let room = least(least(self.window.room(START), one.window.room(self.start)), MOST_PAYLOAD);
@@ -768,6 +797,7 @@ impl Connection {
               × (self.new.out ≡ self.old.out ++ head_bytes (record { length = 4; kind = 3; flags = 0; stream = stream }) ++ word_bytes code))
         }
         ensures input { KeepsInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         if !self.is_open(stream) {
             return;
@@ -795,6 +825,7 @@ impl Connection {
             × (length self.new.out ≤ length self.old.out + 26)
         }
         ensures input { SameInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         self.give_back(count);
         if let Some(mut one) = self.streams.get(stream) {
@@ -814,6 +845,7 @@ impl Connection {
             × (energy self.new ≡ energy self.old) × (length self.new.out ≤ length self.old.out + 13)
         }
         ensures input { SameInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         let by = self.credit.consume(count);
         if by > 0 {
@@ -829,6 +861,7 @@ impl Connection {
             × (self.new.out ≡ self.old.out)
         }
         ensures input { KeepsInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         self.patience = if count < PATIENCE - self.patience { self.patience + count } else { PATIENCE };
     }
@@ -840,6 +873,7 @@ impl Connection {
             × (energy self.new ≡ energy self.old) × (length self.new.out ≤ length self.old.out + 17)
         }
         ensures input { KeepsInput self.old self.new }
+        ensures whole { Works self.old.out self.new.out }
     {
         if !self.leaving && self.failed.is_none() {
             self.leaving = true;
@@ -863,7 +897,9 @@ fn least(a: u32, b: u32) -> u32
 
 // ---- Frames
 
-fn put_setting(out: &mut Vec<u8>, name: u8, value: u32) {
+fn put_setting(out: &mut Vec<u8>, name: u8, value: u32)
+    ensures { length out.new ≡ length out.old + 6 }
+{
     out.push(0);
     out.push(name);
     put_word(out, value);
@@ -873,6 +909,7 @@ fn put_window_update(out: &mut Vec<u8>, stream: u32, by: u32)
     ensures {
         out.new ≡ out.old ++ head_bytes (record { length = 4; kind = 8; flags = 0; stream = stream }) ++ word_bytes by
     }
+    ensures whole { Works out.old out.new }
 {
     Head { length: 4, kind: 8, flags: 0, stream }.put(out);
     put_word(out, by);
@@ -882,9 +919,28 @@ fn put_reset(out: &mut Vec<u8>, stream: u32, code: u32)
     ensures {
         out.new ≡ out.old ++ head_bytes (record { length = 4; kind = 3; flags = 0; stream = stream }) ++ word_bytes code
     }
+    ensures whole { Works out.old out.new }
 {
     Head { length: 4, kind: 3, flags: 0, stream }.put(out);
     put_word(out, code);
+}
+
+fn joined(front: &[u8], back: &[u8]) -> Vec<u8>
+    ensures { result ≡ front.now ++ back.now }
+{
+    let mut out = front.to_vec();
+    out.extend_from_slice(back);
+    out
+}
+
+/// A frame for the connection.
+fn put_control(out: &mut Vec<u8>, kind: u8, flags: u8, payload: &[u8])
+    requires { (1 < kind) × (kind < 9) × (length payload.now ≤ 16384) }
+    ensures { length out.new ≡ length out.old + 9 + length payload.now }
+    ensures whole { Works out.old out.new }
+{
+    Head { length: payload.len() as u32, kind, flags, stream: 0 }.put(out);
+    out.extend_from_slice(payload);
 }
 
 fn put_goaway(out: &mut Vec<u8>, last: u32, code: u32)
@@ -892,6 +948,7 @@ fn put_goaway(out: &mut Vec<u8>, last: u32, code: u32)
         out.new
         ≡ out.old ++ head_bytes (record { length = 8; kind = 7; flags = 0; stream = 0 }) ++ word_bytes last ++ word_bytes code
     }
+    ensures whole { Works out.old out.new }
 {
     Head { length: 8, kind: 7, flags: 0, stream: 0 }.put(out);
     put_word(out, last);
@@ -904,6 +961,7 @@ fn put_fields(out: &mut Vec<u8>, stream: u32, fields: &[Field], ends: bool)
     ensures {
         (bytes : List ℕ) × Split stream 1 (ends_flag ends) (block_of fields.now) bytes × (out.new ≡ out.old ++ bytes)
     }
+    ensures whole { (0 < stream) × (stream < 2147483648) → Adds (fields_item stream fields.now ends) out.old out.new }
 {
     let mut block = Vec::new();
     block::put(&mut block, fields);
