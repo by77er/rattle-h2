@@ -46,10 +46,10 @@ Says (Gone id code) old new = ((one : Stream) × (at old.streams.list id ≡ Som
 Says (Room id by) old new =
     (new.start ≡ old.start) × (new.streams.last ≡ old.streams.last) × OnlyAt id old.streams new.streams
     × (((id ≡ 0) × (at new.streams.list id ≡ at old.streams.list id) × Moves (granted by) old.window new.window)
-      ⊎ ((new.window ≡ old.window) × Granted by (at old.streams.list id) (at new.streams.list id)))
+      ⊎ ((id ≡ 0 → ⊥) × (new.window ≡ old.window) × Granted by (at old.streams.list id) (at new.streams.list id)))
 Says (Start size) old new =
     Quiet old.streams new.streams × (new.window ≡ old.window) × (new.start ≡ size)
-Says (Over code) old new = new.streams.list ≡ []
+Says (Over code) old new = (new.streams.list ≡ []) × (old.streams.last ≤ new.streams.last) × SameWindow old new
 
 -- ---- What the client can make the server keep or do
 

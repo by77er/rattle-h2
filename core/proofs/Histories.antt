@@ -1,0 +1,174 @@
+from Rattle.h2_core.crate.proofs.StreamLaws use live_at, none_above
+from Rattle.h2_core.crate.proofs.ConnectionLaws use gone_on
+from Rattle.h2_core.crate.proofs.PhaseLaws use follows_received
+from Rattle.h2_core.specs.Connections use Says, energy
+from Rattle.h2_core.specs.Histories use
+    Begins, Does, Done, Edge, EndsEarlyBounded, FollowsTheDiagram, Life, NeverSendsTooMuch, Path, Sound, all,
+    bytes_granted, bytes_sent, early_ends, forgave, forgiven, go, other, received, requests, sent, sent_data, sent_fields,
+    sent_reset, skipped, stay, took
+from Rattle.h2_core.specs.Phases use Receives
+from Rattle.h2_core.specs.Streams use AllLive, Between, IsLive, OnlyAt, at, phase_in, phase_or
+from Rattle.h2_core.types use
+    Abort, Bytes, Closed, Fields, Content, Gone, Idle, Nothing, Over, Request, Room, Start, Trailers, Wait,
+    connection-Connection as Connection, connection-Event as Event, flow-Window as Window, phase-Phase as Phase,
+    stream-Stream as Stream, streams-Streams as Streams
+from RattleGenerated.Prelude use None, Option, Some, inl, inr, ℕ, ◌*◌, ◌+◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, sym
+
+-- ---- Flow control
+
+-- What the window has, against what was granted and gone so far.
+abbrev Balanced : Window → (granted gone : ℕ) → Type 0
+Balanced window granted gone = (window.above + gone ≡ window.below + granted) × (gone ≤ 65535 + granted)
+
+one_moves : (done : Done) (old new : Connection) (granted gone : ℕ) → Does done old new → Balanced old.window granted gone
+    → Balanced new.window (granted + bytes_granted done) (gone + bytes_sent done)
+one_moves (took (Room id by)) old new granted gone does before = grind (does, before)
+one_moves (took Wait) old new granted gone does before = grind (does, before)
+one_moves (took Nothing) old new granted gone does before = grind (does, before)
+one_moves (took (Request _ _ _)) old new granted gone does before = grind (does, before)
+one_moves (took (Bytes _ _ _)) old new granted gone does before = grind (does, before)
+one_moves (took (Trailers _ _)) old new granted gone does before = grind (does, before)
+one_moves (took (Gone _ _)) old new granted gone does before = grind (does, before)
+one_moves (took (Start _)) old new granted gone does before = grind (does, before)
+one_moves (took (Over _)) old new granted gone does before = grind (does, before)
+one_moves (sent_data _ _ _ _) old new granted gone does before = grind (does, before)
+one_moves (sent_fields _ _) old new granted gone does before = grind (does, before)
+one_moves (sent_reset _) old new granted gone does before = grind (does, before)
+one_moves (forgave _) old new granted gone does before = grind (does, before)
+one_moves other old new granted gone does before = grind (does, before)
+
+all_move : (old new : Connection) (life : List Done) (granted gone : ℕ) → Life life old new → Balanced old.window granted gone
+    → Balanced new.window (granted + all bytes_granted life) (gone + all bytes_sent life)
+unfolding Life all
+all_move old new [] granted gone life before = grind (life, before)
+all_move old new (done ∷ later) granted gone (next, does, sound, life) before =
+    grind (all_move next new later (granted + bytes_granted done) (gone + bytes_sent done) life
+      (one_moves done old next granted gone does before))
+
+pub never_sends_too_much : NeverSendsTooMuch
+never_sends_too_much old new life begins lives = grind (all_move old new life 0 0 lives, begins)
+
+-- ---- Streams that end early
+
+one_tires : (done : Done) (old new : Connection) → Does done old new
+    → energy new + 2 * early_ends done ≤ energy old + requests done + forgiven done
+one_tires (took (Room _ _)) old new does = grind (does)
+one_tires (took Wait) old new does = grind (does)
+one_tires (took Nothing) old new does = grind (does)
+one_tires (took (Request _ _ _)) old new does = grind (does)
+one_tires (took (Bytes _ _ _)) old new does = grind (does)
+one_tires (took (Trailers _ _)) old new does = grind (does)
+one_tires (took (Gone _ _)) old new does = grind (does)
+one_tires (took (Start _)) old new does = grind (does)
+one_tires (took (Over _)) old new does = grind (does)
+one_tires (sent_data _ _ _ _) old new does = grind (does)
+one_tires (sent_fields _ _) old new does = grind (does)
+one_tires (sent_reset _) old new does = grind (does)
+one_tires (forgave _) old new does = grind (does)
+one_tires other old new does = grind (does)
+
+all_tire : (old new : Connection) (life : List Done) → Life life old new
+    → energy new + 2 * all early_ends life ≤ energy old + all requests life + all forgiven life
+unfolding Life all
+all_tire old new [] life = grind (life)
+all_tire old new (done ∷ later) (next, does, sound, life) = grind (all_tire next new later life, one_tires done old next does)
+
+pub ends_early_bounded : EndsEarlyBounded
+ends_early_bounded old new life begins lives = grind (all_tire old new life lives, begins)
+
+-- ---- The diagram
+
+then_path : (old next new : Phase) → Path old next → Path next new → Path old new
+then_path old next new stay later = later
+then_path old next new (go edge path) later = go edge (then_path _ next new path later)
+
+one_edge : (old new : Phase) → Edge old new → Path old new
+one_edge old new edge = go edge stay
+
+-- A stream that nothing was said about: at most, a higher one has begun.
+untouched : (old new : Streams) (id : ℕ) → at new.list id ≡ at old.list id → old.last ≤ new.last
+    → Path (phase_in old id) (phase_in new id)
+untouched old new id same more = by_what (at old.list id) refl
+  where
+    by_what : (was : Option Stream) → at old.list id ≡ was → Path (phase_in old id) (phase_in new id)
+    by_what (Some one) is = subst (Path (phase_in old id)) (grind (is, same)) stay
+    by_what None is = by_last (leb id old.last) (leb id new.last) refl refl
+      where
+        by_last : (a b : Bool) → leb id old.last ≡ a → leb id new.last ≡ b → Path (phase_in old id) (phase_in new id)
+        by_last true b was will = subst (Path (phase_in old id)) (grind (is, same, was, more)) stay
+        by_last false false was will = subst (Path (phase_in old id)) (grind (is, same, was, will)) stay
+        by_last false true was will =
+            subst (λ phase. Path phase (phase_in new id)) {x = Idle} (grind (is, was))
+              (subst (Path Idle) (grind (is, same, will)) (one_edge Idle Closed skipped))
+
+decide : (a b : ℕ) → (a ≡ b) ⊎ (a ≡ b → ⊥)
+decide a b = by_what (eqb a b) refl
+  where
+    by_what : (same : Bool) → eqb a b ≡ same → (a ≡ b) ⊎ (a ≡ b → ⊥)
+    by_what true is = inl (grind (is))
+    by_what false is = inr (grind (is))
+
+-- One stream took an edge, and nothing was said about the others.
+only_one : (old new : Streams) (at_ id : ℕ) → Path (phase_in old at_) (phase_in new at_) → OnlyAt at_ old new
+    → old.last ≤ new.last → Path (phase_in old id) (phase_in new id)
+only_one old new at_ id path others more = by_what (decide id at_)
+  where
+    by_what : (id ≡ at_) ⊎ (id ≡ at_ → ⊥) → Path (phase_in old id) (phase_in new id)
+    by_what (inl same) = subst (λ it. Path (phase_in old it) (phase_in new it)) (sym same) path
+    by_what (inr differ) = untouched old new id (others id differ) more
+
+-- The end of the connection closes every stream that was open.
+cut : (old new : Streams) (id : ℕ) → Between 0 old.list old.last → AllLive old.list → new.list ≡ [] → old.last ≤ new.last
+    → Path (phase_in old id) (phase_in new id)
+unfolding at
+cut old new id between live empty more = by_what (at old.list id) refl
+  where
+    by_what : (was : Option Stream) → at old.list id ≡ was → Path (phase_in old id) (phase_in new id)
+    by_what None is = untouched old new id (grind (is, empty)) more
+    by_what (Some before) is =
+        one_edge _ _ (received Abort
+          (gone_on old new id between live (λ no. absurd (grind (is, no))) more (grind (empty))).0)
+
+same_phase : (old new : Connection) (id : ℕ) {by : ℕ} → Says (Room id by) old new → phase_in old.streams id ≡ phase_in new.streams id
+same_phase old new id {by} (start, last, others, inl (none, same, moves)) = grind (last, same)
+same_phase old new id {by} (start, last, others, inr (stream, window, granted)) = by_what (at old.streams.list id) refl
+  where
+    by_what : (was : Option Stream) → at old.streams.list id ≡ was → phase_in old.streams id ≡ phase_in new.streams id
+    by_what None is = grind (is, granted, last)
+    by_what (Some before) is = grind (is, granted, last)
+
+one_follows : (done : Done) (old new : Connection) (id : ℕ) → Sound old → Does done old new
+    → Path (phase_in old.streams id) (phase_in new.streams id)
+one_follows (took Wait) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
+one_follows (took Nothing) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
+one_follows (took (Start _)) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
+one_follows (took (Request at_ _ ends)) old new id sound does =
+    only_one _ _ at_ id (one_edge _ _ (received (Fields ends) does.0.0)) does.0.1 does.0.2
+one_follows (took (Bytes at_ _ ends)) old new id sound does =
+    only_one _ _ at_ id (one_edge _ _ (received (Content ends) does.0.0)) does.0.1 does.0.2
+one_follows (took (Trailers at_ _)) old new id sound does =
+    only_one _ _ at_ id (one_edge _ _ (received (Fields true) does.0.0)) does.0.1 does.0.2
+one_follows (took (Gone at_ _)) old new id sound does =
+    only_one _ _ at_ id (one_edge _ _ (received Abort does.0.1.0)) does.0.1.1 does.0.1.2
+one_follows (took (Room at_ _)) old new id sound does =
+    only_one _ _ at_ id (subst (Path (phase_in old.streams at_)) (same_phase old new at_ does.0) stay) does.0.2 (grind (does))
+one_follows (took (Over _)) old new id sound does = cut _ _ id sound.0 sound.1 does.0.0 does.0.1
+one_follows (sent_data at_ _ _ ends) old new id sound does =
+    only_one _ _ at_ id (one_edge _ _ (sent (Content ends) does.0.0)) does.0.1 (grind (does))
+one_follows (sent_fields at_ ends) old new id sound does =
+    only_one _ _ at_ id (one_edge _ _ (sent (Fields ends) does.0.0)) does.0.1 (grind (does))
+one_follows (sent_reset at_) old new id sound does =
+    only_one _ _ at_ id (one_edge _ _ (sent Abort does.0.0)) does.0.1 (grind (does))
+one_follows (forgave _) old new id sound does =
+    subst (λ streams. Path (phase_in old.streams id) (phase_in streams id)) (sym does.0) stay
+one_follows other old new id sound does = subst (Path (phase_in old.streams id)) (sym (does.0 id)) stay
+
+pub follows_the_diagram : FollowsTheDiagram
+unfolding Life
+follows_the_diagram old new [] sound life id = subst (λ it. Path (phase_in old.streams id) (phase_in it.streams id)) (sym life) stay
+follows_the_diagram old new (done ∷ later) sound (next, does, sound_next, life) id =
+    then_path _ _ _ (one_follows done old next id sound does) (follows_the_diagram next new later sound_next life id)

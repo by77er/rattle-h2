@@ -4,6 +4,7 @@ pub mod Connections
 pub mod Examples
 pub mod Flow
 pub mod Frames
+pub mod Histories
 pub mod Hpack
 pub mod Huffman
 pub mod HuffmanCode

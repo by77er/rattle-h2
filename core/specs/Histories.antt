@@ -1,0 +1,102 @@
+-- The whole life of a connection, as everything that was done with it.
+from Rattle.h2_core.specs.Connections use Sent, SentData, SameWindow, Took, energy
+from Rattle.h2_core.specs.Phases use Receives, Sends
+from Rattle.h2_core.specs.Streams use AllLive, Between, phase_in
+from Rattle.h2_core.types use
+    Abort, Closed, Fields, Gone, Idle, Request, Room, connection-Connection as Connection, connection-Event as Event,
+    phase-Act as Act, phase-Phase as Phase
+from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Bool use eqb
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+
+pub data Done : Type 0 where
+  -- `step`, which gave this event.
+  took : Event → Done
+  -- `send_data`, which sent this many of these bytes in one frame.
+  sent_data : (id count : ℕ) → (bytes : List ℕ) → (ends : Bool) → Done
+  -- `send_fields` and `reset`.
+  sent_fields : (id : ℕ) → (ends : Bool) → Done
+  sent_reset : (id : ℕ) → Done
+  -- `forgive`.
+  forgave : ℕ → Done
+  -- `consumed`, `take_output` and `leave`, and a call that did nothing.
+  other : Done
+
+-- What the contracts say of each.
+abbrev pub Does : Done → (old new : Connection) → Type 0
+Does (took event) old new = Took 64 event old new
+Does (sent_data id count bytes ends) old new = SentData id count bytes ends old new
+Does (sent_fields id ends) old new = Sent id (Fields ends) old new × (new.window ≡ old.window)
+Does (sent_reset id) old new = Sent id Abort old new × (new.window ≡ old.window)
+Does (forgave count) old new =
+    (new.streams ≡ old.streams) × (new.window ≡ old.window) × (energy new ≤ energy old + count)
+Does other old new =
+    ((id : ℕ) → phase_in new.streams id ≡ phase_in old.streams id) × (new.window ≡ old.window) × (energy new ≤ energy old)
+
+-- What holds of every connection between two calls.
+abbrev pub Sound : Connection → Type 0
+Sound it = Between 0 it.streams.list it.streams.last × AllLive it.streams.list
+
+unfoldable pub Life : List Done → (old new : Connection) → Type 0
+Life [] old new = new ≡ old
+Life (done ∷ later) old new = (next : Connection) × Does done old next × Sound next × Life later next new
+
+abbrev pub Begins : Connection → Type 0
+Begins it =
+    (it.streams.list ≡ []) × (it.streams.last ≡ 0) × (it.window.above ≡ 0) × (it.window.below ≡ 0) × (it.patience ≡ 200)
+
+-- ---- What was counted
+
+unfoldable pub all : (Done → ℕ) → List Done → ℕ
+all count [] = 0
+all count (done ∷ later) = count done + all count later
+
+-- Bytes of bodies that were sent, and what the client has added to the connection's window.
+abbrev pub bytes_sent : Done → ℕ
+bytes_sent (sent_data _ count _ _) = count
+bytes_sent _ = 0
+
+abbrev pub bytes_granted : Done → ℕ
+bytes_granted (took (Room id by)) = cond (eqb id 0) by 0
+bytes_granted _ = 0
+
+abbrev pub requests : Done → ℕ
+requests (took (Request _ _ _)) = 1
+requests _ = 0
+
+abbrev pub early_ends : Done → ℕ
+early_ends (took (Gone _ _)) = 1
+early_ends _ = 0
+
+abbrev pub forgiven : Done → ℕ
+forgiven (forgave count) = count
+forgiven _ = 0
+
+-- One step along the RFC's diagram. A client that begins a stream closes the idle ones below it (5.1.1).
+pub data Edge : (old new : Phase) → Type 0 where
+  received : {old new : Phase} (act : Act) → Receives old act new → Edge old new
+  sent : {old new : Phase} (act : Act) → Sends old act new → Edge old new
+  skipped : Edge Idle Closed
+
+pub data Path : (old new : Phase) → Type 0 where
+  stay : {phase : Phase} → Path phase phase
+  go : {old next new : Phase} → Edge old next → Path next new → Path old new
+
+-- ---- The claims
+
+-- In its whole life a connection never sends more than the client's window allows: 65535 bytes and what it has added.
+abbrev pub NeverSendsTooMuch : Type 0
+NeverSendsTooMuch = (old new : Connection) (life : List Done) → Begins old → Life life old new
+    → all bytes_sent life ≤ 65535 + all bytes_granted life
+
+-- A client that opens streams and resets them can do it 200 times, and once more for each request that it lets finish
+-- and each that the program forgives.
+abbrev pub EndsEarlyBounded : Type 0
+EndsEarlyBounded = (old new : Connection) (life : List Done) → Begins old → Life life old new
+    → 2 * all early_ends life ≤ 200 + all requests life + all forgiven life
+
+-- Every stream that there could be only goes along the RFC's diagram.
+abbrev pub FollowsTheDiagram : Type 0
+FollowsTheDiagram = (old new : Connection) (life : List Done) → Sound old → Life life old new
+    → (id : ℕ) → Path (phase_in old.streams id) (phase_in new.streams id)
