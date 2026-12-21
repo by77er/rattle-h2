@@ -35,8 +35,8 @@ The crate `h2_core` has the rules of the protocol. It does no input or output: b
 
 ## The client's side
 
-The same connection can be a client's, and all of the above holds for it too. The part that runs on sockets isn't there yet; the
-program in `examples/plain` uses the core on a blocking socket, for the tests.
+The same connection can be a client's, and all of the above holds for it too. `client::connect` runs it on any `Transport`, with
+the same driver as the server. The program in `examples/plain` uses the core on a blocking socket, for the tests.
 
 | Property | Status | Where |
 | --- | --- | --- |
@@ -49,6 +49,7 @@ program in `examples/plain` uses the core on a blocking socket, for the tests.
 | A response, a body or an end is for the request whose stream it came on, and changes no other. An answer to a request that wasn't made ends the connection. | Proved | `Says` |
 | What the program is told is what a server of another make sent, and no request is sent again that the server has done something with. | **Tested** | `tests/fuzz_client.py`, against the `h2` library for Python |
 | It works with others' servers. | **Tested** | `nghttpd` and `nginx`, with limits on streams, early closes, uploads, trailers |
+| The client on a transport works with this server: many bodies both ways at once, more requests than may be open, requests that are given up, and leaving in good order. | **Tested** | `tests/both`, with the client on the small runtime in `tests/tiny` |
 
 A hostile server is bounded by the limits below. A server that refuses each request doesn't end the connection by that alone, so
 how often to try again is up to the program.
