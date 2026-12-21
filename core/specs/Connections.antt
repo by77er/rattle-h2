@@ -151,6 +151,7 @@ Sent id act old new =
     Sends (phase_in old.streams id) act (phase_in new.streams id) × OnlyAt id old.streams new.streams
     × KeepsWait id old new
     × (new.streams.last ≡ old.streams.last) × (new.start ≡ old.start) × SameSide old new × (new.credit ≡ old.credit) × (energy new ≤ energy old)
+    × (at old.streams.list id ≡ None → ⊥)
 
 -- A client's request on a stream of its own (5.1.1): the number is odd, and higher than any before.
 abbrev pub Opened : (id : ℕ) → (ends : Bool) → (old new : Connection) → Type 0

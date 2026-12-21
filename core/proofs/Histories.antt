@@ -92,28 +92,28 @@ ends_early_bounded old new life begins server lives = grind (all_tire old new li
 
 -- ---- The diagram
 
-then_path : (old next new : Phase) → Path old next → Path next new → Path old new
-then_path old next new stay later = later
-then_path old next new (go edge path) later = go edge (then_path _ next new path later)
+then_path : (role : Bool) (old next new : Phase) → Path role old next → Path role next new → Path role old new
+then_path role old next new stay later = later
+then_path role old next new (go edge path) later = go edge (then_path role _ next new path later)
 
-one_edge : (old new : Phase) → Edge old new → Path old new
-one_edge old new edge = go edge stay
+one_edge : (role : Bool) (old new : Phase) → Edge role old new → Path role old new
+one_edge role old new edge = go edge stay
 
 -- A stream that nothing was said about: at most, a higher one has begun.
-untouched : (old new : Streams) (id : ℕ) → at new.list id ≡ at old.list id → old.last ≤ new.last
-    → Path (phase_in old id) (phase_in new id)
-untouched old new id same more = by_what (at old.list id) refl
+untouched : (role : Bool) (old new : Streams) (id : ℕ) → at new.list id ≡ at old.list id → old.last ≤ new.last
+    → Path role (phase_in old id) (phase_in new id)
+untouched role old new id same more = by_what (at old.list id) refl
   where
-    by_what : (was : Option Stream) → at old.list id ≡ was → Path (phase_in old id) (phase_in new id)
-    by_what (Some one) is = subst (Path (phase_in old id)) (grind (is, same)) stay
+    by_what : (was : Option Stream) → at old.list id ≡ was → Path role (phase_in old id) (phase_in new id)
+    by_what (Some one) is = subst (Path role (phase_in old id)) (grind (is, same)) stay
     by_what None is = by_last (leb id old.last) (leb id new.last) refl refl
       where
-        by_last : (a b : Bool) → leb id old.last ≡ a → leb id new.last ≡ b → Path (phase_in old id) (phase_in new id)
-        by_last true b was will = subst (Path (phase_in old id)) (grind (is, same, was, more)) stay
-        by_last false false was will = subst (Path (phase_in old id)) (grind (is, same, was, will)) stay
+        by_last : (a b : Bool) → leb id old.last ≡ a → leb id new.last ≡ b → Path role (phase_in old id) (phase_in new id)
+        by_last true b was will = subst (Path role (phase_in old id)) (grind (is, same, was, more)) stay
+        by_last false false was will = subst (Path role (phase_in old id)) (grind (is, same, was, will)) stay
         by_last false true was will =
-            subst (λ phase. Path phase (phase_in new id)) {x = Idle} (grind (is, was))
-              (subst (Path Idle) (grind (is, same, will)) (one_edge Idle Closed skipped))
+            subst (λ phase. Path role phase (phase_in new id)) {x = Idle} (grind (is, was))
+              (subst (Path role Idle) (grind (is, same, will)) (one_edge role Idle Closed skipped))
 
 decide : (a b : ℕ) → (a ≡ b) ⊎ (a ≡ b → ⊥)
 decide a b = by_what (eqb a b) refl
@@ -123,41 +123,52 @@ decide a b = by_what (eqb a b) refl
     by_what false is = inr (grind (is))
 
 -- One stream took an edge, and nothing was said about the others.
-only_one : (old new : Streams) (at_ id : ℕ) → Path (phase_in old at_) (phase_in new at_) → OnlyAt at_ old new
-    → old.last ≤ new.last → Path (phase_in old id) (phase_in new id)
-only_one old new at_ id path others more = by_what (decide id at_)
+only_one : (role : Bool) (old new : Streams) (at_ id : ℕ) → Path role (phase_in old at_) (phase_in new at_) → OnlyAt at_ old new
+    → old.last ≤ new.last → Path role (phase_in old id) (phase_in new id)
+only_one role old new at_ id path others more = by_what (decide id at_)
   where
-    by_what : (id ≡ at_) ⊎ (id ≡ at_ → ⊥) → Path (phase_in old id) (phase_in new id)
-    by_what (inl same) = subst (λ it. Path (phase_in old it) (phase_in new it)) (sym same) path
-    by_what (inr differ) = untouched old new id (others id differ) more
+    by_what : (id ≡ at_) ⊎ (id ≡ at_ → ⊥) → Path role (phase_in old id) (phase_in new id)
+    by_what (inl same) = subst (λ it. Path role (phase_in old it) (phase_in new it)) (sym same) path
+    by_what (inr differ) = untouched role old new id (others id differ) more
+
+-- A stream that is open isn't idle.
+never_idle : (old : Streams) (id : ℕ) (role wanted : Bool) → AllLive old.list → (at old.list id ≡ None → ⊥)
+    → phase_in old id ≡ Idle → role ≡ wanted
+never_idle old id role wanted live there idle = by_what (at old.list id) refl
+  where
+    by_what : (was : Option Stream) → at old.list id ≡ was → role ≡ wanted
+    by_what None is = absurd (there is)
+    by_what (Some one) is = absurd (grind (live_at old.list id one live is, is, idle))
 
 -- The end of the connection closes every stream that was open.
-cut : (old new : Streams) (id : ℕ) → Between 0 old.list old.last → AllLive old.list → new.list ≡ [] → old.last ≤ new.last
-    → Path (phase_in old id) (phase_in new id)
+cut : (role : Bool) (old new : Streams) (id : ℕ) → Between 0 old.list old.last → AllLive old.list → new.list ≡ [] → old.last ≤ new.last
+    → Path role (phase_in old id) (phase_in new id)
 unfolding at
-cut old new id between live empty more = by_what (at old.list id) refl
+cut role old new id between live empty more = by_what (at old.list id) refl
   where
-    by_what : (was : Option Stream) → at old.list id ≡ was → Path (phase_in old id) (phase_in new id)
-    by_what None is = untouched old new id (grind (is, empty)) more
+    by_what : (was : Option Stream) → at old.list id ≡ was → Path role (phase_in old id) (phase_in new id)
+    by_what None is = untouched role old new id (grind (is, empty)) more
     by_what (Some before) is =
-        one_edge _ _ (received Abort
-          (gone_on old new id between live (λ no. absurd (grind (is, no))) more (grind (empty))).0)
+        one_edge role _ _ (received Abort
+          (gone_on old new id between live (λ no. absurd (grind (is, no))) more (grind (empty))).0
+          (never_idle old id role false live (λ no. absurd (grind (is, no)))))
 
 -- A server that leaves closes the streams above the last that it has seen.
-trimmed : (old new : Streams) (id last : ℕ) → Between 0 old.list old.last → AllLive old.list → new.last ≡ old.last
+trimmed : (role : Bool) (old new : Streams) (id last : ℕ) → Between 0 old.list old.last → AllLive old.list → new.last ≡ old.last
     → ((it : ℕ) → at new.list it ≡ cond (leb it last) (at old.list it) None)
-    → Path (phase_in old id) (phase_in new id)
-trimmed old new id last between live more left = by_place (leb id last) refl
+    → Path role (phase_in old id) (phase_in new id)
+trimmed role old new id last between live more left = by_place (leb id last) refl
   where
-    by_place : (stays : Bool) → leb id last ≡ stays → Path (phase_in old id) (phase_in new id)
-    by_place true is = untouched old new id (grind (left id, is)) (grind only more)
+    by_place : (stays : Bool) → leb id last ≡ stays → Path role (phase_in old id) (phase_in new id)
+    by_place true is = untouched role old new id (grind (left id, is)) (grind only more)
     by_place false is = by_what (at old.list id) refl
       where
-        by_what : (was : Option Stream) → at old.list id ≡ was → Path (phase_in old id) (phase_in new id)
-        by_what None none = untouched old new id (grind (left id, is, none)) (grind only more)
+        by_what : (was : Option Stream) → at old.list id ≡ was → Path role (phase_in old id) (phase_in new id)
+        by_what None none = untouched role old new id (grind (left id, is, none)) (grind only more)
         by_what (Some before) some =
-            one_edge _ _ (received Abort
-              (gone_on old new id between live (λ no. absurd (grind (some, no))) (grind only more) (grind (left id, is))).0)
+            one_edge role _ _ (received Abort
+              (gone_on old new id between live (λ no. absurd (grind (some, no))) (grind only more) (grind (left id, is))).0
+              (never_idle old id role false live (λ no. absurd (grind (some, no)))))
 
 same_phase : (old new : Connection) (id : ℕ) {by : ℕ} → Says (Room id by) old new → phase_in old.streams id ≡ phase_in new.streams id
 same_phase old new id {by} (start, side, last, others, inl (none, same, moves)) = grind (last, same)
@@ -167,44 +178,66 @@ same_phase old new id {by} (start, side, last, others, inr (stream, window, gran
     by_what None is = grind (is, granted, last)
     by_what (Some before) is = grind (is, granted, last)
 
+same_role : (done : Done) (old new : Connection) → Does done old new → new.is_client ≡ old.is_client
+same_role (took Wait) old new does = grind only does
+same_role (took Nothing) old new does = grind only does
+same_role (took (Request _ _ _)) old new does = grind only does
+same_role (took (Response _ _ _)) old new does = grind only does
+same_role (took (Interim _ _)) old new does = grind only does
+same_role (took (Bytes _ _ _)) old new does = grind only does
+same_role (took (Trailers _ _)) old new does = grind only does
+same_role (took (Gone _ _)) old new does = grind only does
+same_role (took (Room _ _)) old new does = grind only does
+same_role (took (Start _ _)) old new does = grind only does
+same_role (took (Leaving _ _)) old new does = grind only does
+same_role (took (Over _)) old new does = grind only does
+same_role (opened _ _) old new does = grind only does
+same_role (sent_data _ _ _ _) old new does = grind only does
+same_role (sent_fields _ _) old new does = grind only does
+same_role (sent_reset _) old new does = grind only does
+same_role (forgave _) old new does = grind only does
+same_role (other) old new does = grind only does
+
 one_follows : (done : Done) (old new : Connection) (id : ℕ) → Sound old → Does done old new
-    → Path (phase_in old.streams id) (phase_in new.streams id)
-one_follows (took Wait) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
-one_follows (took Nothing) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
-one_follows (took (Start _ _)) old new id sound does = untouched _ _ id (does.0.0.1 id) does.0.0.0
+    → Path old.is_client (phase_in old.streams id) (phase_in new.streams id)
+one_follows (took Wait) old new id sound does = untouched old.is_client _ _ id (does.0.0.1 id) does.0.0.0
+one_follows (took Nothing) old new id sound does = untouched old.is_client _ _ id (does.0.0.1 id) does.0.0.0
+one_follows (took (Start _ _)) old new id sound does = untouched old.is_client _ _ id (does.0.0.1 id) does.0.0.0
 one_follows (took (Request at_ _ ends)) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (received (Fields ends) does.0.1.0)) does.0.1.1 does.0.1.2
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (received (Fields ends) does.0.1.0 (λ _. does.0.0))) does.0.1.1 does.0.1.2
 one_follows (took (Response at_ _ ends)) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (received (Fields ends) does.0.1.0)) does.0.1.1 does.0.1.2
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (received (Fields ends) does.0.1.0 (never_idle _ at_ _ false sound.1 (grind only does)))) does.0.1.1 does.0.1.2
 one_follows (took (Interim at_ _)) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (received (Fields false) does.0.1.0)) does.0.1.1 does.0.1.2
-one_follows (took (Leaving last _)) old new id sound does = trimmed _ _ id last sound.0 sound.1 does.0.2 does.0.4
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (received (Fields false) does.0.1.0 (never_idle _ at_ _ false sound.1 (grind only does)))) does.0.1.1 does.0.1.2
+one_follows (took (Leaving last _)) old new id sound does = trimmed old.is_client _ _ id last sound.0 sound.1 does.0.2 does.0.4
 one_follows (opened at_ ends) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (sent (Fields ends) does.8)) does.9 (grind only (does.3, does.5))
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (sent (Fields ends) does.8 (λ _. does.0))) does.9 (grind only (does.3, does.5))
 one_follows (took (Bytes at_ _ ends)) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (received (Content ends) does.0.0.0)) does.0.0.1 does.0.0.2
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (received (Content ends) does.0.0.0 (never_idle _ at_ _ false sound.1 (grind only does)))) does.0.0.1 does.0.0.2
 one_follows (took (Trailers at_ _)) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (received (Fields true) does.0.0.0)) does.0.0.1 does.0.0.2
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (received (Fields true) does.0.0.0 (never_idle _ at_ _ false sound.1 (grind only does)))) does.0.0.1 does.0.0.2
 one_follows (took (Gone at_ _)) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (received Abort does.0.1.0)) does.0.1.1 does.0.1.2
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (received Abort does.0.1.0 (never_idle _ at_ _ false sound.1 (grind only does)))) does.0.1.1 does.0.1.2
 one_follows (took (Room at_ _)) old new id sound does =
-    only_one _ _ at_ id (subst (Path (phase_in old.streams at_)) (same_phase old new at_ does.0) stay) does.0.3 (grind (does))
-one_follows (took (Over _)) old new id sound does = cut _ _ id sound.0 sound.1 does.0.0 does.0.1
+    only_one old.is_client _ _ at_ id (subst (Path old.is_client (phase_in old.streams at_)) (same_phase old new at_ does.0) stay) does.0.3 (grind (does))
+one_follows (took (Over _)) old new id sound does = cut old.is_client _ _ id sound.0 sound.1 does.0.0 does.0.1
 one_follows (sent_data at_ _ _ ends) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (sent (Content ends) does.0.0)) does.0.1 (grind (does))
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (sent (Content ends) does.0.0 (never_idle _ at_ _ true sound.1 (grind only does)))) does.0.1 (grind (does))
 one_follows (sent_fields at_ ends) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (sent (Fields ends) does.0.0)) does.0.1 (grind (does))
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (sent (Fields ends) does.0.0 (never_idle _ at_ _ true sound.1 (grind only does)))) does.0.1 (grind (does))
 one_follows (sent_reset at_) old new id sound does =
-    only_one _ _ at_ id (one_edge _ _ (sent Abort does.0.0)) does.0.1 (grind (does))
+    only_one old.is_client _ _ at_ id (one_edge old.is_client _ _ (sent Abort does.0.0 (never_idle _ at_ _ true sound.1 (grind only does)))) does.0.1 (grind (does))
 one_follows (forgave _) old new id sound does =
-    subst (λ streams. Path (phase_in old.streams id) (phase_in streams id)) (sym does.0) stay
-one_follows other old new id sound does = subst (Path (phase_in old.streams id)) (sym (does.0 id)) stay
+    subst (λ streams. Path old.is_client (phase_in old.streams id) (phase_in streams id)) (sym does.0) stay
+one_follows other old new id sound does = subst (Path old.is_client (phase_in old.streams id)) (sym (does.0 id)) stay
 
 pub follows_the_diagram : FollowsTheDiagram
 unfolding Life
-follows_the_diagram old new [] sound life id = subst (λ it. Path (phase_in old.streams id) (phase_in it.streams id)) (sym life) stay
+follows_the_diagram old new [] sound life id = subst (λ it. Path old.is_client (phase_in old.streams id) (phase_in it.streams id)) (sym life) stay
 follows_the_diagram old new (done ∷ later) sound (next, does, sound_next, life) id =
-    then_path _ _ _ (one_follows done old next id sound does) (follows_the_diagram next new later sound_next life id)
+    then_path old.is_client _ _ _ (one_follows done old next id sound does)
+      (subst (λ role. Path role (phase_in next.streams id) (phase_in new.streams id)) (same_role done old next does)
+        (follows_the_diagram next new later sound_next life id))
 
 -- ---- What a client is told of its requests
 

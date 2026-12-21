@@ -116,14 +116,18 @@ Rising above (forgave _ ∷ later) = Rising above later
 Rising above (other ∷ later) = Rising above later
 
 -- One step along the RFC's diagram. A client that begins a stream closes the idle ones below it (5.1.1).
-pub data Edge : (old new : Phase) → Type 0 where
-  received : {old new : Phase} (act : Act) → Receives old act new → Edge old new
-  sent : {old new : Phase} (act : Act) → Sends old act new → Edge old new
-  skipped : Edge Idle Closed
+-- Only a client opens a stream by sending. Only a server has one opened by what it receives.
+pub data Edge : (is_client : Bool) → (old new : Phase) → Type 0 where
+  received : {is_client : Bool} {old new : Phase} (act : Act) → Receives old act new → (old ≡ Idle → is_client ≡ false)
+      → Edge is_client old new
+  sent : {is_client : Bool} {old new : Phase} (act : Act) → Sends old act new → (old ≡ Idle → is_client ≡ true)
+      → Edge is_client old new
+  skipped : {is_client : Bool} → Edge is_client Idle Closed
 
-pub data Path : (old new : Phase) → Type 0 where
-  stay : {phase : Phase} → Path phase phase
-  go : {old next new : Phase} → Edge old next → Path next new → Path old new
+pub data Path : (is_client : Bool) → (old new : Phase) → Type 0 where
+  stay : {is_client : Bool} {phase : Phase} → Path is_client phase phase
+  go : {is_client : Bool} {old next new : Phase} → Edge is_client old next → Path is_client next new
+      → Path is_client old new
 
 -- ---- The claims
 
@@ -141,7 +145,7 @@ EndsEarlyBounded = (old new : Connection) (life : List Done) → Begins old → 
 -- Every stream that there could be only goes along the RFC's diagram.
 abbrev pub FollowsTheDiagram : Type 0
 FollowsTheDiagram = (old new : Connection) (life : List Done) → Sound old → Life life old new
-    → (id : ℕ) → Path (phase_in old.streams id) (phase_in new.streams id)
+    → (id : ℕ) → Path old.is_client (phase_in old.streams id) (phase_in new.streams id)
 
 -- Of a client: no request ever has the number of an earlier one, not even after a GOAWAY or a reset (5.1.1).
 abbrev pub NumbersRise : Type 0
