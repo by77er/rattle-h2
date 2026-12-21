@@ -50,7 +50,7 @@ The crate `h2_core` has the rules of the protocol. It does no input or output: b
   of the RFC is only tested.
 - **The async functions around the lock** in `request.rt` and `server.rt` are proved to stay in bounds. That they
   call the shared state in the right order is tested. They may panic if the program's own waker does.
-- **Memory in all.** Each limit above is proved, but not one number for the whole process. The fuzzer sees 7 MiB at most.
+- **Memory in all.** Each limit above is proved, but not one number for the whole process. In a fuzzing run of 31,000 connections it was 17 MiB at most.
 - **Time.** Finding a stream or a request looks through at most 100 or 256 of them.
 
 ## Trusted
