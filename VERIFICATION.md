@@ -12,7 +12,7 @@ The crate `h2_core` has the rules of the protocol. It does no input or output: b
 | A frame is read as the RFC's tables say, or gets the error they ask for. | Proved | `read_frame` in `Frames.antt` | That `Frames.antt` says what the RFC says |
 | Each kind of frame with content that the server sends is read as what was meant. | Proved | `HeadsComeBack`, `FramesComeBack`, `WordsComeBack` | |
 | Each event has what its frame says: a body's bytes, and the fields that the whole header block stands for. | Proved | `Takes` in `Arrivals.antt`, the contract of `step` | |
-| Between two ends that are both this library's, fields and bodies come out as they went in and in the same order, however the bytes between them are split and wherever they stop. Nothing else comes out. What follows an error may be missing. | Proved, for bytes that are whole items one after the other | `GivesWhatWasSent` in `BothEnds.antt` | That each call that sends adds such an item: `Split`, `SentData` |
+| Between two ends that are both this library's, fields and bodies come out as they went in and in the same order, whatever both programs do, however the bytes between them are split and wherever they stop. Nothing else comes out. What follows an error may be missing. | Proved | `ArrivesAsSent` in `BothEnds.antt` | That the bytes in between are carried unchanged, as TCP or TLS does |
 | Huffman coding is the code of RFC 7541's Appendix B, both ways. A wrong ending is refused. | Proved | `DecodesTheCode` | The table is made from the RFC's text by `tools/tables.py` |
 | Numbers, strings and whole header blocks come back as they were. | Proved | `NumbersComeBack`, `StringsComeBack`, `BlocksComeBack` | |
 | The examples C.3 to C.6 of RFC 7541 are read as printed there. | Proved, by computing them | `Examples.antt` | |
@@ -44,7 +44,7 @@ program in `examples/plain` uses the core on a blocking socket, for the tests.
 | A request gets one response at most. What it is told before belongs to responses with a status below 200. | Proved | `AnsweredOnce`, `Says` |
 | No body and no trailers are given for a request before its response. | Proved | `AnswerComesFirst` |
 | A response, a body or an end is for the request whose stream it came on, and changes no other. An answer to a request that wasn't made ends the connection. | Proved | `Says` |
-| What the program is told is what the server sent, and no request is sent again that the server has done something with. | **Tested** | `tests/fuzz_client.py`, against the `h2` library for Python |
+| What the program is told is what a server of another make sent, and no request is sent again that the server has done something with. | **Tested** | `tests/fuzz_client.py`, against the `h2` library for Python |
 | It works with others' servers. | **Tested** | `nghttpd` and `nginx`, with limits on streams, early closes, uploads, trailers |
 
 A hostile server is bounded by the limits below. A server that refuses each request doesn't end the connection by that alone, so
