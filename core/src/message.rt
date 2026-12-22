@@ -67,7 +67,7 @@ fn is_plain(field: &Field) -> bool
 }
 
 /// The value of a `content-length`, if it's a number.
-fn number(value: &[u8]) -> Option<u64>
+pub fn number(value: &[u8]) -> Option<u64>
     ensures { result ≡ length_of value.now }
 {
     if value.len() == 0 {

@@ -8,6 +8,7 @@ use crate::lock::Lock;
 use crate::mailbox::{Part, Sent, State};
 use crate::wakers::Wakers;
 use h2_core::hpack::table::Field;
+use h2_core::message::number;
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -88,6 +89,16 @@ impl Request {
     /// The value of the first field with this name, such as `:path`. Names are in lower case.
     pub fn get(&self, name: &[u8]) -> Option<&[u8]> {
         find(&self.fields, name)
+    }
+
+    /// The length of the body as the request's `content-length` gives it, or none if it gives none. The server has already
+    /// refused a request whose `content-length`s disagree or aren't numbers, and resets the stream if the body turns out
+    /// longer or shorter, so a body that ends well has this length.
+    pub fn content_length(&self) -> Option<u64> {
+        match self.get(b"content-length") {
+            Some(value) => number(value),
+            None => None,
+        }
     }
 }
 

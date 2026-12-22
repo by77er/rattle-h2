@@ -427,16 +427,54 @@ def steady():
     client.socket.close()
 
 
+def length():
+    """A handler is told the length that a request's `content-length` gives, and none without one."""
+    client = Client()
+    given = client.request("/length", "POST", ends=False, extra=[("content-length", "5")])
+    client.core.send_data(given, b"hello", end_stream=True)
+    none = client.request("/length", "POST", ends=False)
+    client.core.send_data(none, b"hello", end_stream=True)
+    client.flush()
+    client.finish(given, none)
+    assert client.streams[given]["body"] == b"5", client.streams[given]["body"]
+    assert client.streams[none]["body"] == b"none", client.streams[none]["body"]
+    client.socket.close()
+
+
+def listening(path="/events", gap=7):
+    """A response that the server keeps sending, slower than the idle time, while the client sends nothing at all, isn't
+    cut: an open stream is busy."""
+    client = Client()
+    client.socket.settimeout(gap + 10)
+    stream = client.request(path)
+    began = time.time()
+    while not client.streams[stream]["ended"]:
+        assert client.pump(consume=False), f"the connection ended after {time.time() - began:.1f} s: {client.over}"
+    took = time.time() - began
+    assert client.streams[stream]["body"] == b"data: one\n\ndata: two\n\ndata: three\n\n", client.streams[stream]["body"]
+    assert 2 * gap - 0.5 < took < 2 * gap + 3, took
+    client.socket.close()
+
+
+def listening_long():
+    """The same with 20 seconds between events, four times the idle time."""
+    listening("/events-long", 20)
+
+
 CHECKS = [
     hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset, rapid_reset_slow, slow_leavers,
     leaving_costs_come_back, crowd, late_trailers, last_never_rises, wrong_response, large_fields, bomb, quiet,
-    chatty, trickle, steady,
+    chatty, trickle, steady, listening, length,
 ]
 
 random.seed(7)
 failed = []
-for check in CHECKS:
-    if len(sys.argv) > 2 and check.__name__ not in sys.argv[2:]:
+# Too slow for every run; ask for them by name.
+LONG = [listening_long]
+
+for check in CHECKS + LONG:
+    chosen = sys.argv[2:]
+    if (chosen and check.__name__ not in chosen) or (not chosen and check in LONG):
         continue
     start = time.time()
     try:

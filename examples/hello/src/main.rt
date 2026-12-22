@@ -75,6 +75,18 @@ fn field(name: &[u8], value: &[u8]) -> Field {
     Field { name: name.to_vec(), value: value.to_vec() }
 }
 
+/// Server-sent events: three, this many seconds apart, while the client may send nothing at all.
+#[partial]
+#[unconfined]
+async fn events(handle: &Handle, response: Response, seconds: u64) -> Result<(), Reset> {
+    let mut out = response.send(&[field(b":status", b"200"), field(b"content-type", b"text/event-stream")])?;
+    out.send(b"data: one\n\n").await?;
+    handle.sleep(Duration::from_secs(seconds)).await;
+    out.send(b"data: two\n\n").await?;
+    handle.sleep(Duration::from_secs(seconds)).await;
+    out.end(b"data: three\n\n").await
+}
+
 #[partial]
 #[unconfined]
 async fn answer(handle: Handle, control: Control, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
@@ -103,6 +115,16 @@ async fn answer(handle: Handle, control: Control, request: Request, mut body: Bo
             handle.sleep(Duration::from_secs(1)).await;
             response.send(&ok)?.end(b"At last.\n").await
         }
+        Some(b"/length") => {
+            let mut text = Vec::new();
+            match request.content_length() {
+                Some(length) => text.extend_from_slice(length.to_string().as_bytes()),
+                None => text.extend_from_slice(b"none"),
+            }
+            response.send(&ok)?.end(&text).await
+        }
+        Some(b"/events") => events(&handle, response, 7).await,
+        Some(b"/events-long") => events(&handle, response, 20).await,
         Some(b"/bad") => response.send(&[field(b":status", b"200"), field(b"Bad Name", b"1")])?.end(b"Never seen.").await,
         Some(b"/leave") => {
             control.leave();

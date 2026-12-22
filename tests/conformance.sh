@@ -8,6 +8,9 @@
 # The cases on flow control need a response with a body, and the one on the number of streams needs requests that stay
 # open, so they get other pages than the rest. So does the case that makes a stream's window too large: on a page that is
 # answered at once, the stream may have ended by then, and then the frames are to be ignored (5.1).
+#
+# h2spec's TLS stops at 1.2. For a server that speaks HTTP/2 over TLS 1.3 only, put tests/relay.py in front of it and give
+# this script the relay's port: tests/relay.py 7020 SERVER_PORT ROOTS.pem & tests/conformance.sh H2SPEC 7020
 spec=$1 port=${2:-7008} out=$(mktemp -d)
 "$spec" -p "$port" -P /echo --timeout 1 > "$out/all" &
 "$spec" -p "$port" -P / --timeout 1 generic http2/6.9 http2/6.9.1 http2/6.9.2 > "$out/bodies" &
