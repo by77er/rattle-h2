@@ -1,6 +1,6 @@
 """rattle-h2: HTTP/2 for Rattle, server and client, written and proved in Rattle."""
 
-module(name = "rattle_h2")
+module(name = "rattle_h2", version = "0.1.0")
 
 # A checkout of Rattle with its compiler built at build/rattle. Another place can be given with
 # --override_module=rattle=/path/to/rattle/rattle, or by a root module's own local_path_override.
@@ -10,19 +10,19 @@ local_path_override(
     path = "../ext/rattle/rattle",
 )
 
-bazel_dep(name = "rattle_transport")
+bazel_dep(name = "rattle_transport", version = "0.1.0")
 git_override(
     module_name = "rattle_transport",
     remote = "https://github.com/by77er/rattle-transport.git",
-    commit = "defe5589d9ad3d44cb751a6d877e367ecaa6b927",
+    commit = "ae14c39e2d4f3d3bde0e6ab04fcce929b25b9eb4",  # v0.1.0
 )
 
 # Only the examples and tests use this runtime. For a checkout of it, pass --override_module=rattle_async=PATH.
-bazel_dep(name = "rattle_async", dev_dependency = True)
+bazel_dep(name = "rattle_async", version = "0.1.0", dev_dependency = True)
 git_override(
     module_name = "rattle_async",
     remote = "https://github.com/by77er/rattle-async.git",
-    commit = "3ebf9f406b3d33a2352404e285a1f770fce8ad97",
+    commit = "bfcc4d7996ac7172c4ad74274b31e0018e0dab51",  # v0.1.0
 )
 
 # rules_rust reads only the root module's settings, so a module that uses this one needs these too. They are Rattle's

@@ -68,6 +68,14 @@ python3 tests/mutations.py                       # breaks the code in 95 ways, a
 `tests/all.sh` uses what it finds of these: `H2SPEC`, the program [h2spec](https://github.com/summerwind/h2spec); `WHEELS`, a
 folder with the wheels of `h2`, `hpack` and `hyperframe` from PyPI. The server listens on 127.0.0.1:7008.
 
+## Versioning
+
+Releases follow [semantic versioning](https://semver.org): the version is in `MODULE.bazel`, and each release has a tag
+`vX.Y.Z` and a GitHub release. While the version is 0.x, a minor release (0.1 → 0.2) may break what uses it, and a patch
+release (0.1.0 → 0.1.1) only fixes. The public API is the public items of `@rattle_h2//core:h2_core` and
+`@rattle_h2//server:rattle_h2`, the contracts on those items, and the labels of those targets. A contract that asks more
+of its caller, or promises less, is a breaking change. Examples, tests and tools may change in any release.
+
 ## Licence
 
 Apache-2.0, as Rattle. The HPACK tables and RFC 7541's examples are generated from the RFC's text by `tools/tables.py`.
