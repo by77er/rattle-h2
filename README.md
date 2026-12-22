@@ -41,7 +41,7 @@ async fn talk<T: Transport + Drop + Send + 'static>(handle: Handle, transport: T
 
 [`examples/hello`](examples/hello/src/main.rt) is a whole server on [rattle-async](https://github.com/by77er/rattle-async): it
 listens, runs one task per connection and per request, streams bodies both ways, and lets go of connections that stay quiet
-(`Server::idle`). A handler reads a body with `body.next().await`, and streams a response, such as server-sent events, with
+(`Server::idle`) or that never take a response (`Server::stalled`). A handler reads a body with `body.next().await`, and streams a response, such as server-sent events, with
 `response.send(&fields)?` and then `send(bytes).await` for as long as it likes. `rattle_h2::client::connect` gives the client's
 side of a connection; `tests/both` uses it.
 

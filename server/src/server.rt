@@ -4,7 +4,7 @@ use crate::clock::{Clock, Since};
 use crate::drive::{Drive, Error};
 use crate::lock::Lock;
 use crate::mailbox::State;
-use crate::request::{self, Body, Request, Response, with};
+use crate::request::{self, Body, Request, Response, Stall, with};
 use crate::stop::{Seat, Stop};
 use h2_core::patience::Patience;
 use rattle_transport::Transport;
@@ -19,6 +19,7 @@ pub struct Server<T: Transport + Drop> {
     drive: Drive<T>,
     /// Its place in a `Stop`, if it has signed up to one.
     seat: Option<Seat>,
+    stall: Option<Stall>,
 }
 
 /// Lets others end a connection in good order.
@@ -55,7 +56,7 @@ impl<T: Transport + Drop> Server<T> {
     #[partial]
     #[unconfined]
     pub fn with_clock<C: Clock + Drop + Send + 'static>(transport: T, patience: Patience, clock: C) -> Server<T> {
-        Server { drive: Drive::new(transport, State::new(patience), Box::new(clock)), seat: None }
+        Server { drive: Drive::new(transport, State::new(patience), Box::new(clock)), seat: None, stall: None }
     }
 
     /// Ends the connection in good order once it has been quiet for this many milliseconds: no stream open, no request
@@ -81,6 +82,17 @@ impl<T: Transport + Drop> Server<T> {
         self
     }
 
+    /// Gives up a response's stream, with CANCEL, when its writer's `send` or `end` has moved nothing for this many
+    /// milliseconds: the client gives the stream no window, or takes nothing from the connection. The writer gets the
+    /// error; other streams go on. This clock tells the time, and has to be able to wait (`Clock::alarm`). The writers of
+    /// futures written by hand (`poll_send`, `poll_end`) aren't limited.
+    #[partial]
+    #[unconfined]
+    pub fn stalled<C: Clock + Drop + Send + Sync + 'static>(mut self, millis: u64, clock: C) -> Server<T> {
+        self.stall = Some(Stall { millis, clock: Arc::new(Box::new(clock)) });
+        self
+    }
+
     pub fn control(&self) -> Control {
         Control { state: self.drive.state.clone() }
     }
@@ -99,7 +111,7 @@ impl<T: Transport + Drop> Server<T> {
     fn poll(&mut self, context: &mut Context<'_>) -> Poll<Option<Result<(Request, Body, Response), Error>>> {
         match self.drive.poll(context) {
             Poll::Ready(Some(Ok(new))) => {
-                Poll::Ready(Some(Ok(request::begin(&self.drive.state, new.stream, new.fields, new.ends))))
+                Poll::Ready(Some(Ok(request::begin(&self.drive.state, new.stream, new.fields, new.ends, self.stall.clone()))))
             }
             Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error))),
             Poll::Ready(None) => Poll::Ready(None),

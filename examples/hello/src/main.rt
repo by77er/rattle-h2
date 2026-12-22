@@ -155,7 +155,8 @@ async fn answer(
 #[unconfined]
 async fn talk(handle: Handle, stop: Stop, stream: TcpStream) {
     let clock = Ticks { handle: handle.clone(), begun: Instant::now() };
-    let mut server = Server::with_clock(Socket(stream), Patience::usual(), clock).idle(5_000).stop_with(&stop);
+    let stalls = Ticks { handle: handle.clone(), begun: Instant::now() };
+    let mut server = Server::with_clock(Socket(stream), Patience::usual(), clock).idle(5_000).stop_with(&stop).stalled(3_000, stalls);
     let control = server.control();
     while let Some(Ok((request, body, response))) = server.accept().await {
         let _task = handle.spawn(answer(handle.clone(), stop.clone(), control.clone(), request, body, response));

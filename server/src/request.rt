@@ -4,11 +4,14 @@ ghost { from Rattle.rattle_h2.types use mailbox-State as State, wakers-Wakers as
 ghost { from RattleDescriptions.Calls use ThisCall, panic };
 ghost { from RattleOwnership.References use MutValue };
 
+use crate::clock::{Alarm, Clock};
 use crate::lock::Lock;
 use crate::mailbox::{Part, Sent, State};
 use crate::wakers::Wakers;
 use h2_core::hpack::table::Field;
+use h2_core::fault::CANCEL;
 use h2_core::message::number;
+use std::boxed::Box;
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -282,9 +285,17 @@ impl BodyWriter {
     }
 }
 
+/// How long a send may move nothing before its stream is given up, and the clock that tells.
+#[derive(Clone, Drop)]
+pub(crate) struct Stall {
+    pub(crate) millis: u64,
+    pub(crate) clock: Arc<Box<dyn Clock + Drop + Send + Sync>>,
+}
+
 pub(crate) struct Writer {
     pub(crate) half: Half,
     pub(crate) is_whole: bool,
+    pub(crate) stall: Option<Stall>,
 }
 
 impl Writer {
@@ -310,6 +321,36 @@ impl Writer {
         }
     }
 
+    /// `poll_bytes`, but if it has waited too long, the stream is given up.
+    #[partial]
+    #[unconfined]
+    fn poll_bytes_within(
+        &self,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+        ends: bool,
+        alarm: &mut Option<Alarm>,
+    ) -> Poll<Result<usize, Reset>> {
+        let polled = self.poll_bytes(context, bytes, ends);
+        if !polled.is_pending() {
+            return polled;
+        }
+        let Some(stall) = &self.stall else {
+            return Poll::Pending;
+        };
+        if alarm.is_none() {
+            *alarm = stall.clock.alarm(stall.millis);
+        }
+        if let Some(ringing) = alarm {
+            if ringing.as_mut().poll(context).is_ready() {
+                let stream = self.half.stream;
+                self.half.with(|state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.reset(stream, CANCEL, wakers) });
+                return Poll::Ready(Err(Reset { code: CANCEL }));
+            }
+        }
+        Poll::Pending
+    }
+
     #[partial]
     #[unconfined]
     async fn bytes(&mut self, bytes: &[u8], ends: bool) -> Result<(), Reset> {
@@ -317,7 +358,10 @@ impl Writer {
         loop {
             let writer = &*self;
             let rest = &bytes[sent..];
-            let count = poll_fn(move |context| writer.poll_bytes(context, rest, ends)).await?;
+            // The time without progress starts again after each piece.
+            let mut alarm: Option<Alarm> = None;
+            let alarm = &mut alarm;
+            let count = poll_fn(move |context| writer.poll_bytes_within(context, rest, ends, alarm)).await?;
             if count >= bytes.len() - sent {
                 return Ok(());
             }
@@ -355,8 +399,9 @@ pub(crate) fn begin(
     stream: u32,
     fields: Vec<Field>,
     ends: bool,
+    stall: Option<Stall>,
 ) -> (Request, Body, Response) {
     let body = Body { half: Half { stream, state: state.clone() }, is_empty: ends };
-    let writer = Writer { half: Half { stream, state: state.clone() }, is_whole: false };
+    let writer = Writer { half: Half { stream, state: state.clone() }, is_whole: false, stall };
     (Request { fields }, body, Response { writer })
 }

@@ -91,7 +91,7 @@ impl Requests {
         let mut opening = self.open();
         let opening = &mut opening;
         let stream = poll_fn(move |context| opening.poll(context, fields, false)).await?;
-        let writer = Writer { half: self.half(stream), is_whole: false };
+        let writer = Writer { half: self.half(stream), is_whole: false, stall: None };
         Ok((self.answer(stream), BodyWriter { writer }))
     }
 
@@ -103,7 +103,7 @@ impl Requests {
         let opening = &mut opening;
         let stream = poll_fn(move |context| opening.poll(context, fields, true)).await?;
         // This half of the stream has ended already.
-        drop(Writer { half: self.half(stream), is_whole: true });
+        drop(Writer { half: self.half(stream), is_whole: true, stall: None });
         Ok(self.answer(stream))
     }
 

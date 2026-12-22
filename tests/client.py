@@ -441,6 +441,24 @@ def length():
     client.socket.close()
 
 
+def stalled():
+    """A response that the client gives no window is given up after three seconds, and the connection goes on."""
+    client = Client(window=0)
+    stuck = client.request("/large")
+    began = time.time()
+    while client.streams[stuck]["reset"] is None:
+        assert client.pump(consume=False), client.over
+    took = time.time() - began
+    assert client.streams[stuck]["reset"] == h2.errors.ErrorCodes.CANCEL, client.streams[stuck]["reset"]
+    assert 2.5 < took < 5, took
+    client.core.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 65535})
+    client.flush()
+    other = client.request("/")
+    client.finish(other)
+    assert client.streams[other]["body"] == b"Hello from Rattle!\n"
+    client.socket.close()
+
+
 def listening(path="/events", gap=7):
     """A response that the server keeps sending, slower than the idle time, while the client sends nothing at all, isn't
     cut: an open stream is busy."""
@@ -533,7 +551,7 @@ def stopping():
 CHECKS = [
     hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset, rapid_reset_slow, slow_leavers,
     leaving_costs_come_back, crowd, late_trailers, last_never_rises, wrong_response, large_fields, bomb, quiet,
-    chatty, trickle, steady, listening, length,
+    chatty, trickle, steady, listening, length, stalled,
 ]
 
 random.seed(7)
