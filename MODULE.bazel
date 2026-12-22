@@ -22,7 +22,7 @@ bazel_dep(name = "rattle_async", dev_dependency = True)
 git_override(
     module_name = "rattle_async",
     remote = "https://github.com/by77er/rattle-async.git",
-    commit = "a91e79102e41bffc6fee86b86f174dd1dff606d7",
+    commit = "3ebf9f406b3d33a2352404e285a1f770fce8ad97",
 )
 
 # rules_rust reads only the root module's settings, so a module that uses this one needs these too. They are Rattle's

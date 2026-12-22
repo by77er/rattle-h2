@@ -1,7 +1,7 @@
 //! Ends many connections in good order at once, as when the program stops.
 
 use crate::server::Control;
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::vec::Vec;
@@ -58,6 +58,15 @@ impl Stop {
         for waker in wakers {
             waker.wake();
         }
+    }
+
+    /// Stops once this future ends, such as one for a signal from the operating system. Spawn it as a task of its own:
+    /// it knows no runtime.
+    #[partial]
+    #[unconfined]
+    pub async fn stop_when<O: Drop, F: Future<Output = O> + Drop>(&self, signal: F) {
+        let _ = signal.await;
+        self.stop();
     }
 
     #[partial]

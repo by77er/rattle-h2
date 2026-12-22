@@ -46,9 +46,9 @@ listens, runs one task per connection and per request, streams bodies both ways,
 side of a connection; `tests/both` uses it.
 
 To stop without dropping requests, sign each connection up to one `Stop` with `Server::stop_with(&stop)`. Then `stop.stop()`
-sends every connection a GOAWAY: each takes no more requests and ends once those it has are answered. A handler that would go
+(or `stop.stop_when(signal)`, with any future, in a task of its own) sends every connection a GOAWAY: each takes no more requests and ends once those it has are answered. A handler that would go
 on for ever, such as one of server-sent events, ends when `stop.stopped()` does, and `stop.done()` ends once every connection
-is gone. Wait for it as long as you are willing to, and then exit. The example's `/stop` does this.
+is gone. Wait for it as long as you are willing to, and then exit. The example does this on SIGTERM or SIGINT, with rattle-async's signals.
 
 The limits are fixed and proved: 100 open streams, 64 KiB of request fields, 64 KiB of unread body for one request and 1 MiB for
 a connection, and a Rapid Reset limit that a normal pace never reaches (`Patience`). VERIFICATION.md has the whole list.

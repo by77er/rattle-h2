@@ -4,7 +4,9 @@
 PYTHONPATH=WHEELS tests/client.py PORT [CHECK]...
 """
 
+import os
 import random
+import signal
 import socket
 import sys
 import time
@@ -523,15 +525,15 @@ class Raw:
 
 def stopping():
     """When the program stops, every connection is told GOAWAY, what is under way is answered, a stream of events ends at
-    once, and a connection with nothing under way ends. It stops the server, so it goes last, by name."""
+    once, and a connection with nothing under way ends. It sends the server SIGTERM (its process is SERVER_PID), so it goes
+    last, by name."""
     busy = Raw()
     slow, events = busy.request("/slow"), busy.request("/events")
     while not busy.bodies[events]:
         assert busy.read(), "the connection ended"
     quiet = Client()
     quiet.pump()  # its settings
-    asks = Raw()
-    stop = asks.request("/stop")
+    os.kill(int(os.environ["SERVER_PID"]), signal.SIGTERM)
     began = time.time()
     while busy.read():
         pass
@@ -540,9 +542,6 @@ def stopping():
     assert slow in busy.ended and busy.bodies[slow] == b"At last.\n", busy.bodies
     assert events in busy.ended and busy.bodies[events] == b"data: one\n\ndata: bye\n\n", busy.bodies
     assert took < 2, took
-    while asks.read():
-        pass
-    assert asks.goaway == 0 and stop in asks.ended and asks.bodies[stop] == b"Stopping.\n", (asks.goaway, asks.bodies)
     while quiet.pump():
         pass
     # A GOAWAY came: its code, NO_ERROR, is 0, so `over` can't tell it from a plain close.

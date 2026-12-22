@@ -19,8 +19,8 @@ if [ -n "$WHEELS" ]; then
     tests/client.py 7008
     tests/fuzz.py 7008 40 $server "$RANDOM"
     tests/fuzz_client.py bazel-bin/examples/plain/plain 40 "$RANDOM"
-    # It stops the server, which then has to exit by itself.
-    tests/client.py 7008 stopping
+    # It sends the server SIGTERM, after which it has to exit by itself.
+    SERVER_PID=$server tests/client.py 7008 stopping
     for _ in $(seq 1 50); do kill -0 $server 2>/dev/null || break; sleep 0.1; done
     if kill -0 $server 2>/dev/null; then echo "the server didn't exit after it stopped"; exit 1; fi
     echo "ok the server exited after it stopped"

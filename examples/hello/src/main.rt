@@ -138,10 +138,6 @@ async fn answer(
         }
         Some(b"/events") => events(&handle, &stop, response, 7).await,
         Some(b"/events-long") => events(&handle, &stop, response, 20).await,
-        Some(b"/stop") => {
-            stop.stop();
-            response.send(&ok)?.end(b"Stopping.\n").await
-        }
         Some(b"/bad") => response.send(&[field(b":status", b"200"), field(b"Bad Name", b"1")])?.end(b"Never seen.").await,
         Some(b"/leave") => {
             control.leave();
@@ -177,6 +173,11 @@ async fn serve(handle: Handle, stop: Stop) -> io::Result<()> {
 #[partial]
 #[unconfined]
 fn main() {
+    // First, before any thread starts: from now on SIGTERM and SIGINT come to a task, not to the process.
+    let Ok(requests) = rattle_async::signal::stop_requests() else {
+        println!("can't take the stop signals");
+        return;
+    };
     let Ok(runtime) = Runtime::new(4) else {
         println!("can't start the runtime");
         return;
@@ -184,6 +185,13 @@ fn main() {
     let handle = runtime.handle().clone();
     let stop = Stop::new();
     let serving = handle.spawn(serve(handle.clone(), stop.clone()));
+    // SIGTERM or SIGINT stops it.
+    let (signals, watched) = (handle.clone(), stop.clone());
+    let watching = handle.spawn(async move {
+        if let Ok(mut stream) = signals.signals(requests) {
+            watched.stop_when(stream.next()).await;
+        }
+    });
     // Once stopped, it waits up to ten seconds for the connections to end, and then exits.
     let _ = runtime.run(async move {
         stop.stopped().await;
@@ -192,5 +200,6 @@ fn main() {
             Err(_) => println!("stopped, though some connections were still there"),
         }
         drop(serving);
+        drop(watching);
     });
 }
