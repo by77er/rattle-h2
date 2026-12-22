@@ -16,7 +16,7 @@ curl -sS -m 5 --http2-prior-knowledge http://127.0.0.1:7008/ | grep -q "Hello fr
 if [ -n "$H2SPEC" ]; then tests/conformance.sh "$H2SPEC"; fi
 if [ -n "$WHEELS" ]; then
     export PYTHONPATH=$(ls "$WHEELS"/*.whl | paste -sd:)
-    tests/client.py 7008
+    SERVER_PID=$server tests/client.py 7008
     tests/fuzz.py 7008 40 $server "$RANDOM"
     tests/fuzz_client.py bazel-bin/examples/plain/plain 40 "$RANDOM"
     # It sends the server SIGTERM, after which it has to exit by itself.

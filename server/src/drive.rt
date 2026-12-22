@@ -10,7 +10,7 @@ use h2_core::hpack::table::Field;
 use std::boxed::Box;
 use std::io;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::vec::Vec;
 
 /// How a connection ended, if not in good order.
@@ -53,6 +53,8 @@ pub(crate) struct Drive<T: Transport + Drop> {
     /// The highest stream that the peer had begun then. Other input, such as a PING or a byte at a time, doesn't count.
     begun: u32,
     alarm: Option<Alarm>,
+    /// The waker this task last left with the state.
+    left: Option<Waker>,
     ghost within: { (used ≤ length input) × (written ≤ length output) },
 }
 
@@ -66,6 +68,7 @@ impl<T: Transport + Drop> Drive<T> {
             heard,
             begun: 0,
             alarm: None,
+            left: None,
             state: Arc::new(Lock::new(state)),
             input: Vec::new(),
             used: 0,
@@ -185,7 +188,19 @@ impl<T: Transport + Drop> Drive<T> {
                             continue;
                         }
                         let waker = context.waker().clone();
-                        if with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.wait_for_output(waker, wakers) }) {
+                        let is_same = match &self.left {
+                            Some(left) => left.will_wake(&waker),
+                            None => false,
+                        };
+                        self.left = Some(waker.clone());
+                        let waits = if is_same {
+                            let mut spare = Some(waker);
+                            let spare = &mut spare;
+                            with(&self.state, |state, _| total_if { ⊤ } panics_only_if { ⊥ } { state.keep_waiting(spare) })
+                        } else {
+                            with(&self.state, |state, wakers| total_if { ⊤ } panics_only_if { ⊥ } { state.wait_for_output(waker, wakers) })
+                        };
+                        if waits {
                             return Poll::Pending;
                         }
                         if !is_written {

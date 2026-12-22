@@ -523,6 +523,31 @@ class Raw:
         return bool(data)
 
 
+def resting():
+    """A connection with nothing to do, and one with a stream of events open, leave the server idle: it uses almost no CPU
+    while they wait. Its process is SERVER_PID."""
+    pid = os.environ.get("SERVER_PID")
+    if not pid:
+        print("  (resting needs SERVER_PID)")
+        return
+    def ticks():
+        fields = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+    quiet = Client()
+    quiet.pump()
+    busy = Raw()
+    events = busy.request("/events")
+    while not busy.bodies[events]:
+        assert busy.read(), "the connection ended"
+    time.sleep(0.5)
+    before = ticks()
+    time.sleep(3)
+    used = (ticks() - before) / os.sysconf("SC_CLK_TCK") / 3
+    assert used < 0.05, f"{used:.0%} of a core while idle"
+    quiet.socket.close()
+    busy.socket.close()
+
+
 def stopping():
     """When the program stops, every connection is told GOAWAY, what is under way is answered, a stream of events ends at
     once, and a connection with nothing under way ends. It sends the server SIGTERM (its process is SERVER_PID), so it goes
@@ -550,7 +575,7 @@ def stopping():
 CHECKS = [
     hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset, rapid_reset_slow, slow_leavers,
     leaving_costs_come_back, crowd, late_trailers, last_never_rises, wrong_response, large_fields, bomb, quiet,
-    chatty, trickle, steady, listening, length, stalled,
+    chatty, trickle, steady, listening, length, stalled, resting,
 ]
 
 random.seed(7)

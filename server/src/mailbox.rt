@@ -284,6 +284,18 @@ impl State {
         self.core.output_len() == 0
     }
 
+    /// As `wait_for_output`, for the task whose waker is kept already: it wakes nothing, since woken, that task would be
+    /// polled again at once, and an idle connection would never rest. If the waker was taken, the one in `waker` is kept
+    /// instead; otherwise it is left there.
+    #[total]
+    #[never_panics]
+    pub(crate) fn keep_waiting(&mut self, waker: &mut Option<Waker>) -> bool {
+        if self.driver.is_none() {
+            self.driver = waker.take();
+        }
+        self.core.output_len() == 0
+    }
+
     #[total]
     #[never_panics]
     pub(crate) fn leave(&mut self, wakers: &mut Wakers) {
