@@ -9,6 +9,8 @@ and what isn't here.
 **This is a research project.** It is unofficial, and not affiliated with or endorsed by Anthropic. It is built on Rattle, a
 research preview with known holes, and isn't meant for production.
 
+**Documentation:** [`rattle_h2`](https://by77er.github.io/rattle-doc/rattle_h2/0.1.0/rattle_h2/) · [`h2_core`](https://by77er.github.io/rattle-doc/rattle_h2/0.1.0/h2_core/), made by [rattle-doc](https://github.com/by77er/rattle-doc): each item's contract and whether it is proved.
+
 ## A server
 
 ```rust
