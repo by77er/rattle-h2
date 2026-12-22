@@ -31,6 +31,7 @@ The crate `h2_core` has the rules of the protocol. It does no input or output: b
 | A waiting request is woken when something comes for it. | **Tested** | `tests/client.py`, `tests/fuzz.py` | See below |
 | The fields of a request, a response or trailers are taken exactly if the RFC allows them: names, values, pseudo-header fields, lengths that agree (8.2, 8.3). | Proved, for the checks and for the events that come of them | `request_of`, `response_of`, `all_plain` in `Messages.antt`; `Says` | That `Messages.antt` says what the RFC says |
 | If a message gives a `content-length`, its body is never longer, and exactly as long if its end comes. The answer to HEAD, a 204 and a 304 have no body. | Proved | `WholeBody`, `CountsDown` and `length_due` | |
+| When the program stops (`Stop`), every connection sends a GOAWAY, takes no more requests, answers those it has, and ends; one that signs up later does so at once. Handlers can learn of it (`Stop::stopped`) and the program when all are gone (`Stop::done`). | **Tested** | `stopping` in `tests/client.py`, then `tests/all.sh` checks that the example exits by itself. It fails when `stop` tells no connection. | |
 | It works with others' programs. | **Tested** | curl, the `h2` library for Python, h2load, h2spec | |
 
 ## The client's side

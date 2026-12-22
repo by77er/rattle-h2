@@ -1,0 +1,172 @@
+//! Ends many connections in good order at once, as when the program stops.
+
+use crate::server::Control;
+use std::future::poll_fn;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::vec::Vec;
+
+/// What is under the lock.
+#[derive(Drop)]
+struct Inner {
+    is_stopped: bool,
+    /// The number for the next connection or waiter. It would take centuries to come round again.
+    next: u64,
+    /// The connections that are still there.
+    controls: Vec<(u64, Control)>,
+    /// Those that wait for `stopped` or `done`, each with its latest waker.
+    waiting: Vec<(u64, Waker)>,
+}
+
+/// Connections that can all be told at once to take no more requests, answer those they have, and end. Clones share it.
+///
+/// A program that stops calls `stop`, waits for `done` for as long as it is willing to, and then exits. A handler that
+/// would go on for ever, such as a stream of server-sent events, ends when `stopped` does.
+#[derive(Clone, Drop)]
+pub struct Stop {
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl Stop {
+    #[partial]
+    #[unconfined]
+    pub fn new() -> Stop {
+        Stop { inner: Arc::new(Mutex::new(Inner { is_stopped: false, next: 0, controls: Vec::new(), waiting: Vec::new() })) }
+    }
+
+    /// Every connection that has signed up (`Server::stop_with`) sends a GOAWAY, takes no more requests, and ends once
+    /// those it has are answered. A connection that signs up later does the same at once.
+    #[partial]
+    #[unconfined]
+    pub fn stop(&self) {
+        let mut controls = Vec::new();
+        let mut wakers = Vec::new();
+        {
+            let mut inner = self.inner.lock();
+            inner.is_stopped = true;
+            for (_, control) in &inner.controls {
+                controls.push(control.clone());
+            }
+            while let Some((_, waker)) = inner.waiting.pop() {
+                wakers.push(waker);
+            }
+        }
+        // Outside the lock, which a connection's own lock is never taken under.
+        for control in controls {
+            control.leave();
+        }
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn is_stopped(&self) -> bool {
+        self.inner.lock().is_stopped
+    }
+
+    /// Ends once `stop` has been called.
+    #[partial]
+    #[unconfined]
+    pub async fn stopped(&self) {
+        let mut waiting = Waiting { stop: self.clone(), ticket: None, for_done: false };
+        let waiting = &mut waiting;
+        poll_fn(move |context| waiting.poll(context)).await
+    }
+
+    /// Ends once `stop` has been called and every connection that signed up is gone.
+    #[partial]
+    #[unconfined]
+    pub async fn done(&self) {
+        let mut waiting = Waiting { stop: self.clone(), ticket: None, for_done: true };
+        let waiting = &mut waiting;
+        poll_fn(move |context| waiting.poll(context)).await
+    }
+
+    /// Signs a connection up. It gives its place, and whether it has to leave at once.
+    #[partial]
+    #[unconfined]
+    pub(crate) fn join(&self, control: Control) -> (Seat, bool) {
+        let mut inner = self.inner.lock();
+        let number = inner.next;
+        inner.next = inner.next.wrapping_add(1);
+        inner.controls.push((number, control));
+        (Seat { stop: self.clone(), number }, inner.is_stopped)
+    }
+}
+
+/// A connection's place in a `Stop`. Dropping it, with the connection, may end `done`.
+pub(crate) struct Seat {
+    stop: Stop,
+    number: u64,
+}
+
+impl Drop for Seat {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        let mut wakers = Vec::new();
+        {
+            let mut inner = self.stop.inner.lock();
+            if let Some(place) = inner.controls.iter().position(|(number, _)| *number == self.number) {
+                inner.controls.swap_remove(place);
+            }
+            if inner.is_stopped && inner.controls.is_empty() {
+                while let Some((_, waker)) = inner.waiting.pop() {
+                    wakers.push(waker);
+                }
+            }
+        }
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+/// One wait for `stopped` or `done`, with its place among those that wait.
+struct Waiting {
+    stop: Stop,
+    ticket: Option<u64>,
+    for_done: bool,
+}
+
+impl Waiting {
+    #[partial]
+    #[unconfined]
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let mut inner = self.stop.inner.lock();
+        if inner.is_stopped && (!self.for_done || inner.controls.is_empty()) {
+            return Poll::Ready(());
+        }
+        let waker = context.waker().clone();
+        let ticket = match self.ticket {
+            Some(ticket) => ticket,
+            None => {
+                let ticket = inner.next;
+                inner.next = inner.next.wrapping_add(1);
+                self.ticket = Some(ticket);
+                ticket
+            }
+        };
+        match inner.waiting.iter().position(|(number, _)| *number == ticket) {
+            Some(place) => inner.waiting[place].1 = waker,
+            None => inner.waiting.push((ticket, waker)),
+        }
+        Poll::Pending
+    }
+}
+
+/// It no longer waits.
+impl Drop for Waiting {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket {
+            let mut inner = self.stop.inner.lock();
+            if let Some(place) = inner.waiting.iter().position(|(number, _)| *number == ticket) {
+                inner.waiting.swap_remove(place);
+            }
+        }
+    }
+}

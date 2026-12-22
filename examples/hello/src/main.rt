@@ -13,7 +13,8 @@
 
 use rattle_async::net::TcpStream;
 use rattle_async::{Handle, Runtime};
-use rattle_h2::{Alarm, Body, Clock, Control, Field, Patience, Request, Reset, Response, Server, Transport};
+use rattle_async::time::timeout;
+use rattle_h2::{Alarm, Body, Clock, Control, Field, Patience, Request, Reset, Response, Server, Stop, Transport};
 use std::boxed::Box;
 use std::time::Instant;
 use std::io;
@@ -75,21 +76,33 @@ fn field(name: &[u8], value: &[u8]) -> Field {
     Field { name: name.to_vec(), value: value.to_vec() }
 }
 
-/// Server-sent events: three, this many seconds apart, while the client may send nothing at all.
+/// Server-sent events: three, this many seconds apart, while the client may send nothing at all. When the server stops,
+/// the stream ends at once.
 #[partial]
 #[unconfined]
-async fn events(handle: &Handle, response: Response, seconds: u64) -> Result<(), Reset> {
+async fn events(handle: &Handle, stop: &Stop, response: Response, seconds: u64) -> Result<(), Reset> {
     let mut out = response.send(&[field(b":status", b"200"), field(b"content-type", b"text/event-stream")])?;
     out.send(b"data: one\n\n").await?;
-    handle.sleep(Duration::from_secs(seconds)).await;
+    if timeout(handle, Duration::from_secs(seconds), stop.stopped()).await.is_ok() {
+        return out.end(b"data: bye\n\n").await;
+    }
     out.send(b"data: two\n\n").await?;
-    handle.sleep(Duration::from_secs(seconds)).await;
+    if timeout(handle, Duration::from_secs(seconds), stop.stopped()).await.is_ok() {
+        return out.end(b"data: bye\n\n").await;
+    }
     out.end(b"data: three\n\n").await
 }
 
 #[partial]
 #[unconfined]
-async fn answer(handle: Handle, control: Control, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
+async fn answer(
+    handle: Handle,
+    stop: Stop,
+    control: Control,
+    request: Request,
+    mut body: Body,
+    response: Response,
+) -> Result<(), Reset> {
     let ok = [field(b":status", b"200"), field(b"content-type", b"text/plain")];
     match request.get(b":path") {
         Some(b"/") => response.send(&ok)?.end(b"Hello from Rattle!\n").await,
@@ -123,8 +136,12 @@ async fn answer(handle: Handle, control: Control, request: Request, mut body: Bo
             }
             response.send(&ok)?.end(&text).await
         }
-        Some(b"/events") => events(&handle, response, 7).await,
-        Some(b"/events-long") => events(&handle, response, 20).await,
+        Some(b"/events") => events(&handle, &stop, response, 7).await,
+        Some(b"/events-long") => events(&handle, &stop, response, 20).await,
+        Some(b"/stop") => {
+            stop.stop();
+            response.send(&ok)?.end(b"Stopping.\n").await
+        }
         Some(b"/bad") => response.send(&[field(b":status", b"200"), field(b"Bad Name", b"1")])?.end(b"Never seen.").await,
         Some(b"/leave") => {
             control.leave();
@@ -136,23 +153,23 @@ async fn answer(handle: Handle, control: Control, request: Request, mut body: Bo
 
 #[partial]
 #[unconfined]
-async fn talk(handle: Handle, stream: TcpStream) {
+async fn talk(handle: Handle, stop: Stop, stream: TcpStream) {
     let clock = Ticks { handle: handle.clone(), begun: Instant::now() };
-    let mut server = Server::with_clock(Socket(stream), Patience::usual(), clock).idle(5_000);
+    let mut server = Server::with_clock(Socket(stream), Patience::usual(), clock).idle(5_000).stop_with(&stop);
     let control = server.control();
     while let Some(Ok((request, body, response))) = server.accept().await {
-        let _task = handle.spawn(answer(handle.clone(), control.clone(), request, body, response));
+        let _task = handle.spawn(answer(handle.clone(), stop.clone(), control.clone(), request, body, response));
     }
 }
 
 #[partial]
 #[unconfined]
-async fn serve(handle: Handle) -> io::Result<()> {
+async fn serve(handle: Handle, stop: Stop) -> io::Result<()> {
     let mut listener = handle.listen(SocketAddr::from((Ipv4Addr::LOCALHOST, 7008)))?;
     println!("listening on 127.0.0.1:7008");
     loop {
         let (stream, _address) = listener.accept().await?;
-        let _task = handle.spawn(talk(handle.clone(), stream));
+        let _task = handle.spawn(talk(handle.clone(), stop.clone(), stream));
     }
 }
 
@@ -164,7 +181,15 @@ fn main() {
         return;
     };
     let handle = runtime.handle().clone();
-    if let Ok(Err(error)) = runtime.run(serve(handle)) {
-        println!("{error}");
-    }
+    let stop = Stop::new();
+    let serving = handle.spawn(serve(handle.clone(), stop.clone()));
+    // Once stopped, it waits up to ten seconds for the connections to end, and then exits.
+    let _ = runtime.run(async move {
+        stop.stopped().await;
+        match timeout(&handle, Duration::from_secs(10), stop.done()).await {
+            Ok(()) => println!("stopped"),
+            Err(_) => println!("stopped, though some connections were still there"),
+        }
+        drop(serving);
+    });
 }

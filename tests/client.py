@@ -461,6 +461,75 @@ def listening_long():
     listening("/events-long", 20)
 
 
+class Raw:
+    """A client that reads frames by hand, since the `h2` library refuses those that come after a GOAWAY, though they may
+    (6.8)."""
+
+    def __init__(self):
+        self.socket = socket.create_connection(("127.0.0.1", PORT), timeout=20)
+        self.encoder, self.decoder = hpack.Encoder(), hpack.Decoder()
+        self.bodies, self.ended, self.goaway, self.buffer = {}, set(), None, b""
+        self.next = 1
+        self.socket.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + hyperframe.frame.SettingsFrame(0).serialize())
+
+    def request(self, path):
+        stream, self.next = self.next, self.next + 2
+        fields = [(":method", "GET"), (":scheme", "http"), (":authority", "localhost"), (":path", path)]
+        headers = hyperframe.frame.HeadersFrame(stream, self.encoder.encode(fields), flags=["END_HEADERS", "END_STREAM"])
+        self.socket.sendall(headers.serialize())
+        self.bodies[stream] = b""
+        return stream
+
+    def read(self):
+        """Takes in the frames that have come, and whether the connection is still there."""
+        data = self.socket.recv(65536)
+        self.buffer += data
+        while len(self.buffer) >= 9:
+            frame, length = hyperframe.frame.Frame.parse_frame_header(memoryview(self.buffer[:9]))
+            if len(self.buffer) < 9 + length:
+                break
+            frame.parse_body(memoryview(self.buffer[9:9 + length]))
+            self.buffer = self.buffer[9 + length:]
+            if isinstance(frame, hyperframe.frame.HeadersFrame):
+                self.decoder.decode(frame.data)
+            elif isinstance(frame, hyperframe.frame.DataFrame):
+                self.bodies[frame.stream_id] += frame.data
+            elif isinstance(frame, hyperframe.frame.GoAwayFrame):
+                self.goaway = frame.error_code
+            elif isinstance(frame, hyperframe.frame.SettingsFrame) and "ACK" not in frame.flags:
+                self.socket.sendall(hyperframe.frame.SettingsFrame(0, flags=["ACK"]).serialize())
+            if "END_STREAM" in frame.flags:
+                self.ended.add(frame.stream_id)
+        return bool(data)
+
+
+def stopping():
+    """When the program stops, every connection is told GOAWAY, what is under way is answered, a stream of events ends at
+    once, and a connection with nothing under way ends. It stops the server, so it goes last, by name."""
+    busy = Raw()
+    slow, events = busy.request("/slow"), busy.request("/events")
+    while not busy.bodies[events]:
+        assert busy.read(), "the connection ended"
+    quiet = Client()
+    quiet.pump()  # its settings
+    asks = Raw()
+    stop = asks.request("/stop")
+    began = time.time()
+    while busy.read():
+        pass
+    took = time.time() - began
+    assert busy.goaway == 0, busy.goaway
+    assert slow in busy.ended and busy.bodies[slow] == b"At last.\n", busy.bodies
+    assert events in busy.ended and busy.bodies[events] == b"data: one\n\ndata: bye\n\n", busy.bodies
+    assert took < 2, took
+    while asks.read():
+        pass
+    assert asks.goaway == 0 and stop in asks.ended and asks.bodies[stop] == b"Stopping.\n", (asks.goaway, asks.bodies)
+    while quiet.pump():
+        pass
+    # A GOAWAY came: its code, NO_ERROR, is 0, so `over` can't tell it from a plain close.
+    assert quiet.core.state_machine.state == h2.connection.ConnectionState.CLOSED, quiet.over
+
 CHECKS = [
     hello, not_found, many_echoes, trailers, large, small_windows, not_consumed, reset_and_go_on, rapid_reset, rapid_reset_slow, slow_leavers,
     leaving_costs_come_back, crowd, late_trailers, last_never_rises, wrong_response, large_fields, bomb, quiet,
@@ -470,7 +539,7 @@ CHECKS = [
 random.seed(7)
 failed = []
 # Too slow for every run; ask for them by name.
-LONG = [listening_long]
+LONG = [listening_long, stopping]
 
 for check in CHECKS + LONG:
     chosen = sys.argv[2:]

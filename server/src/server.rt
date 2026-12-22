@@ -5,6 +5,7 @@ use crate::drive::{Drive, Error};
 use crate::lock::Lock;
 use crate::mailbox::State;
 use crate::request::{self, Body, Request, Response, with};
+use crate::stop::{Seat, Stop};
 use h2_core::patience::Patience;
 use rattle_transport::Transport;
 use std::future::poll_fn;
@@ -16,6 +17,8 @@ use std::boxed::Box;
 #[derive(Drop)]
 pub struct Server<T: Transport + Drop> {
     drive: Drive<T>,
+    /// Its place in a `Stop`, if it has signed up to one.
+    seat: Option<Seat>,
 }
 
 /// Lets others end a connection in good order.
@@ -52,7 +55,7 @@ impl<T: Transport + Drop> Server<T> {
     #[partial]
     #[unconfined]
     pub fn with_clock<C: Clock + Drop + Send + 'static>(transport: T, patience: Patience, clock: C) -> Server<T> {
-        Server { drive: Drive::new(transport, State::new(patience), Box::new(clock)) }
+        Server { drive: Drive::new(transport, State::new(patience), Box::new(clock)), seat: None }
     }
 
     /// Ends the connection in good order once it has been quiet for this many milliseconds: no stream open, no request
@@ -61,6 +64,20 @@ impl<T: Transport + Drop> Server<T> {
     /// clock that can wait (`Clock::alarm`); `Server::new`'s can't, so there it changes nothing.
     pub fn idle(mut self, millis: u64) -> Server<T> {
         self.drive.set_idle(millis);
+        self
+    }
+
+    /// Signs up to a `Stop`: when it stops, or if it has stopped already, this connection takes no more requests, and
+    /// ends once those it has are answered. Whether all such connections are gone, `Stop::done` tells.
+    #[partial]
+    #[unconfined]
+    pub fn stop_with(mut self, stop: &Stop) -> Server<T> {
+        let control = self.control();
+        let (seat, is_stopped) = stop.join(control.clone());
+        if is_stopped {
+            control.leave();
+        }
+        self.seat = Some(seat);
         self
     }
 

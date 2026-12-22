@@ -18,6 +18,7 @@ mod mailbox;
 mod openers;
 pub mod request;
 pub mod server;
+pub mod stop;
 mod wakers;
 
 pub use clock::{Alarm, Clock, Since};
@@ -28,3 +29,4 @@ pub use h2_core::patience::Patience;
 pub use rattle_transport::Transport;
 pub use request::{Body, BodyWriter, Request, Reset, Response};
 pub use server::{Control, Server};
+pub use stop::Stop;
