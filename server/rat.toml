@@ -1,0 +1,10 @@
+[package]
+name = "rattle_h2"
+version = "0.1.0"
+description = "HTTP/2, server and client, over any transport"
+license = "Apache-2.0"
+repository = "https://github.com/by77er/rattle-h2"
+
+[dependencies]
+h2_core = "0.1.0"
+rattle_transport = "0.1.0"
