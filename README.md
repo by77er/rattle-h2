@@ -78,6 +78,9 @@ release (0.1.0 → 0.1.1) only fixes. The public API is the public items of `@ra
 `@rattle_h2//server:rattle_h2`, the contracts on those items, and the labels of those targets. A contract that asks more
 of its caller, or promises less, is a breaking change. Examples, tests and tools may change in any release.
 
+The `rat.toml` files are for [rat](https://github.com/querygraph/rat), a package manager for Rattle. A release changes the
+version there too.
+
 ## Licence
 
 Apache-2.0, as Rattle. The HPACK tables and RFC 7541's examples are generated from the RFC's text by `tools/tables.py`.
