@@ -13,7 +13,6 @@
 
 use rattle_async::net::TcpStream;
 use rattle_async::{Handle, Runtime};
-use rattle_async::time::timeout;
 use rattle_h2::{Alarm, Body, Clock, Control, Field, Patience, Request, Reset, Response, Server, Stop, Transport};
 use std::boxed::Box;
 use std::time::Instant;
@@ -83,11 +82,11 @@ fn field(name: &[u8], value: &[u8]) -> Field {
 async fn events(handle: &Handle, stop: &Stop, response: Response, seconds: u64) -> Result<(), Reset> {
     let mut out = response.send(&[field(b":status", b"200"), field(b"content-type", b"text/event-stream")])?;
     out.send(b"data: one\n\n").await?;
-    if timeout(handle, Duration::from_secs(seconds), stop.stopped()).await.is_ok() {
+    if handle.timeout(Duration::from_secs(seconds), stop.stopped()).await.is_ok() {
         return out.end(b"data: bye\n\n").await;
     }
     out.send(b"data: two\n\n").await?;
-    if timeout(handle, Duration::from_secs(seconds), stop.stopped()).await.is_ok() {
+    if handle.timeout(Duration::from_secs(seconds), stop.stopped()).await.is_ok() {
         return out.end(b"data: bye\n\n").await;
     }
     out.end(b"data: three\n\n").await
@@ -150,6 +149,10 @@ async fn answer(
 #[partial]
 #[unconfined]
 async fn talk(handle: Handle, stop: Stop, stream: TcpStream) {
+    // Frames are small, and Linux would hold some back until the peer has confirmed the ones before.
+    if stream.get().set_nodelay(true).is_err() {
+        return;
+    }
     let clock = Ticks { handle: handle.clone(), begun: Instant::now() };
     let stalls = Ticks { handle: handle.clone(), begun: Instant::now() };
     let mut server = Server::with_clock(Socket(stream), Patience::usual(), clock).idle(5_000).stop_with(&stop).stalled(3_000, stalls);
@@ -195,7 +198,7 @@ fn main() {
     // Once stopped, it waits up to ten seconds for the connections to end, and then exits.
     let _ = runtime.run(async move {
         stop.stopped().await;
-        match timeout(&handle, Duration::from_secs(10), stop.done()).await {
+        match handle.timeout(Duration::from_secs(10), stop.done()).await {
             Ok(()) => println!("stopped"),
             Err(_) => println!("stopped, though some connections were still there"),
         }
