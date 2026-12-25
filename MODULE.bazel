@@ -18,11 +18,11 @@ git_override(
 )
 
 # Only the examples and tests use this runtime. For a checkout of it, pass --override_module=rattle_async=PATH.
-bazel_dep(name = "rattle_async", version = "0.1.0", dev_dependency = True)
+bazel_dep(name = "rattle_async", version = "0.2.0", dev_dependency = True)
 git_override(
     module_name = "rattle_async",
     remote = "https://github.com/by77er/rattle-async.git",
-    commit = "f83a0799c31852a0fa9e25f977e0813e7981b568",  # main, before 0.2.0
+    commit = "b3e9dbb2e6fc472162be2df2112baa20f6716a5a",  # v0.2.0
 )
 
 # rules_rust reads only the root module's settings, so a module that uses this one needs these too. They are Rattle's
