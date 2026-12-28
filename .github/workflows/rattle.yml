@@ -1,0 +1,33 @@
+name: Rattle
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rattle-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: by77er/rattle-ci@055bb22fd995a7c4e0bbb23ca00652c174390b9e
+        with:
+          # Reuse only upstream proofs on PRs. Recheck them on the default branch.
+          mode: ${{ github.event_name == 'pull_request' && 'prechecked' || 'prove' }}
+      - name: Prove the library and exercise the client and server
+        shell: bash
+        run: |
+          curl --version | grep -w HTTP2
+          bash tests/all.sh | tee "$RUNNER_TEMP/interop.log"
+          grep -Fx 'ok our client' "$RUNNER_TEMP/interop.log"
+          grep -Fx 'ok curl' "$RUNNER_TEMP/interop.log"
